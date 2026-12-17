@@ -87,8 +87,9 @@ jobs:
               -only-testing:ShelloUITests/JumpHostTests
               -only-testing:ShelloUITests/RestoreTests
               -only-testing:ShelloUITests/PortForwardTests
-    # A cold vendor build adds about 10 minutes. On a slow runner the UI jobs took 45 to 57 minutes
-    # and three were cancelled at 60 while still passing (#52).
+    # A cold vendor build adds about 10 minutes. On a slow runner the UI jobs took 45 to 57½ minutes
+    # (#51, #52). A job that GitHub cannot find a runner for is cancelled after about an hour without
+    # running a step ("not acquired by Runner"); that is runner capacity, not this limit: rerun it.
     timeout-minutes: ${{ matrix.suite == 'checks' && 40 || 75 }}
     permissions:
       contents: read
