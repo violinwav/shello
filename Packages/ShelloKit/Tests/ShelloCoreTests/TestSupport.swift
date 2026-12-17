@@ -103,14 +103,16 @@ enum TestServer {
         return first && second
     }
 
-    /// Whether an SSH server greets on the port within two seconds.
+    /// Whether an SSH server greets on the port within ten seconds.
     static var isRunning: Bool {
         get async { await probe.value }
     }
 
     private static let probe = Task { await hasSSHBanner(port: port) }
 
-    /// Whether an SSH server greets on `port` of this device within two seconds.
+    /// Whether an SSH server greets on `port` of this device within ten seconds. A server that is not
+    /// there refuses at once; one that is, on a slow CI runner, took more than two seconds to greet
+    /// (#52).
     static func hasSSHBanner(port: UInt16) async -> Bool {
         await withCheckedContinuation { continuation in
             let queue = DispatchQueue(label: "ch.shello.tests.probe")
@@ -132,7 +134,7 @@ enum TestServer {
                 default: break
                 }
             }
-            queue.asyncAfter(deadline: .now() + 2) { finish(false) }
+            queue.asyncAfter(deadline: .now() + 10) { finish(false) }
             connection.start(queue: queue)
         }
     }

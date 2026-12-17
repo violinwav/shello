@@ -219,7 +219,7 @@ final class PortForwardTests: XCTestCase {
         app.openNewPortForward()
         app.buttons["Dynamic"].tap()
         app.fillPortForward(port: "1080", name: "")
-        app.switches["Enabled"].firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+        app.turnOff(app.switches["Enabled"].firstMatch)
         app.navigationBars["New Port Forward"].buttons["Add"].tap()
         app.revealInEditor(app.portForwardRow("SOCKS Proxy"))
         app.navigationBars["New Host"].buttons["Save"].tap()
@@ -269,13 +269,19 @@ extension TestServer {
 }
 
 extension XCUIApplication {
-    /// In the open host editor, opens the New Port Forward screen.
+    /// In the open host editor, opens the New Port Forward screen: taps Add Port Forward… again while
+    /// the screen doesn't come, at most three times. In a CI run, the tap right after `reveal` had
+    /// scrolled the editor was lost (#52).
     @MainActor
     func openNewPortForward(file: StaticString = #filePath, line: UInt = #line) {
         let add = buttons["Add Port Forward…"]
+        let screen = navigationBars["New Port Forward"]
         reveal(add, file: file, line: line)
-        add.tap()
-        XCTAssertTrue(navigationBars["New Port Forward"].waitForExistence(timeout: 5), file: file, line: line)
+        for _ in 0..<3 where !screen.exists {
+            add.tap()
+            _ = screen.waitForExistence(timeout: 5)
+        }
+        XCTAssertTrue(screen.exists, file: file, line: line)
     }
 
     /// Fills in the open port forward screen as a user moves through it: the port it listens on, then

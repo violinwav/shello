@@ -1,6 +1,7 @@
 name: CI
 
-# Lints, builds and tests the app and ShelloKit on every pull request and on pushes to main and dev.
+# Lints, builds and tests the app and ShelloKit on every pull request and on pushes to main and dev,
+# once a commit: a pull request from dev runs on dev's push (the macos job's condition).
 # Compiler warnings are errors in Shello's own targets (docs/spec/STACK.md section 11). That is set in
 # Configurations/Project.xcconfig and Package.swift, not here: on the command line it would also reach
 # package dependencies, which Xcode builds with warnings suppressed, and the compiler rejects
@@ -25,6 +26,9 @@ concurrency:
 env:
   DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
   SIMULATOR: platform=iOS Simulator,name=iPhone 17,OS=26.5
+  # xcodebuild hands TEST_RUNNER_ variables to the tests without the prefix. SHELLO_CI turns the
+  # simulator's latency bounds into a report, since the runners' speed varies (#41).
+  TEST_RUNNER_SHELLO_CI: "1"
 
 jobs:
   # Jobs in parallel: "checks" runs lint, the unit tests and the device build; the "ui-*" jobs split
@@ -36,6 +40,12 @@ jobs:
   # timeout.
   macos:
     name: ${{ matrix.suite }}
+    # A push to dev also starts this workflow for the open dev → main pull request, on the same
+    # commit, and the two runs don't share a concurrency group. The push's run is enough, and the
+    # pull request shows its checks, which are for its head commit. Running both made ten macOS
+    # jobs a push where the plan runs five at a time: the second run's jobs waited up to 50 minutes
+    # to start, and every flaky test got two chances to fail (#52).
+    if: github.event_name != 'pull_request' || github.head_ref != 'dev'
     runs-on: macos-26
     strategy:
       fail-fast: false
@@ -77,8 +87,9 @@ jobs:
               -only-testing:ShelloUITests/JumpHostTests
               -only-testing:ShelloUITests/RestoreTests
               -only-testing:ShelloUITests/PortForwardTests
-    # A cold vendor build adds about 10 minutes.
-    timeout-minutes: ${{ matrix.suite == 'checks' && 40 || 60 }}
+    # A cold vendor build adds about 10 minutes. On a slow runner the UI jobs took 45 to 57 minutes
+    # and three were cancelled at 60 while still passing (#52).
+    timeout-minutes: ${{ matrix.suite == 'checks' && 40 || 75 }}
     permissions:
       contents: read
     steps:

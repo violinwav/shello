@@ -344,12 +344,13 @@ enum TestServer {
         return String(repeating: "0", count: 6 - digits.count) + digits
     }
 
-    /// Whether an SSH server greets on `port` of 127.0.0.1 within two seconds.
+    /// Whether an SSH server greets on `port` of 127.0.0.1 within ten seconds: on a slow CI runner,
+    /// a server that was up took more than two (#52), and the tests that need it would skip.
     private static func hasSSHBanner(port: Int) -> Bool {
         let socket = Darwin.socket(AF_INET, SOCK_STREAM, 0)
         guard socket >= 0 else { return false }
         defer { close(socket) }
-        var timeout = timeval(tv_sec: 2, tv_usec: 0)
+        var timeout = timeval(tv_sec: 10, tv_usec: 0)
         setsockopt(socket, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
         var address = sockaddr_in()
         address.sin_family = sa_family_t(AF_INET)

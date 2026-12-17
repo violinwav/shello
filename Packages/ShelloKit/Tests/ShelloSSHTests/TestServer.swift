@@ -49,7 +49,7 @@ enum TestServer {
         return connection
     }
 
-    /// Whether an SSH server answers on the port: it greets with its banner within two seconds. The
+    /// Whether an SSH server answers on the port: it greets with its banner within ten seconds. The
     /// probe uses Network.framework directly, so that a broken `SSHConnection` fails the tests
     /// rather than skipping them.
     static var isRunning: Bool {
@@ -58,7 +58,9 @@ enum TestServer {
 
     private static let probe = Task { await hasSSHBanner(port: port) }
 
-    /// Whether an SSH server greets on `port` of this device within two seconds.
+    /// Whether an SSH server greets on `port` of this device within ten seconds. A server that is not
+    /// there refuses at once; one that is, on a slow CI runner, took more than two seconds to greet
+    /// (#52).
     static func hasSSHBanner(port: UInt16) async -> Bool {
         await withCheckedContinuation { continuation in
             let queue = DispatchQueue(label: "ch.shello.tests.probe")
@@ -80,7 +82,7 @@ enum TestServer {
                 default: break
                 }
             }
-            queue.asyncAfter(deadline: .now() + 2) { finish(false) }
+            queue.asyncAfter(deadline: .now() + 10) { finish(false) }
             connection.start(queue: queue)
         }
     }
