@@ -94,6 +94,10 @@ _Avoid_: Bare shell, raw shell
 The screen that lists a host's tmux sessions, with their windows, attached clients and activity and bell flags, from the host list or a tab's Connection sheet. Attach opens a tab with that tmux session as its own, which it reattaches on each reconnect and once restored, or brings forward the tab of the window that shows it. It lists over a hidden channel of a tab connected to the host, or else over a connection of its own that closes with it.
 _Avoid_: Session list, session manager, tmux picker
 
+**Pane map**:
+The tmux browser's drawing of a tmux session's windows, as tabs, and of the panes of one of them to scale inside the window's outline, each with its index and current command, the active one marked; a zoomed window shows only its zoomed pane. It draws where the panes are, not their text. A tap on a pane makes it and its window current on the server, then attaches the session as the tmux browser does.
+_Avoid_: Pane preview, layout view, pane picker
+
 **Port forward**:
 A host's setting by which a port listens while one of the host's tabs is connected, and each connection to it is carried over the tab's connection: a local forward or a dynamic forward, which listen on this device's loopback, 127.0.0.1, only while Shello is in the foreground, and reach a destination the server reaches; or a remote forward, which has the server listen, and reaches a destination this device reaches. Behind jump hosts it runs over the connection to the host. Other apps on the device can reach a local or dynamic forward meanwhile; one that is off is kept, and does nothing.
 _Avoid_: Tunnel (what each forwarded connection runs through), port mapping, port redirect

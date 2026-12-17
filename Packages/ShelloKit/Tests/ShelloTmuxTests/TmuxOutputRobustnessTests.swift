@@ -11,7 +11,9 @@ struct TmuxOutputRobustnessTests {
         "tmux 3.4\n", "tmux 3.7c\n", "tmux next-3.6\n", "tmux master\n", "tmux 3.2-rc3\r\n",
         "Welcome\ntmux 1.8\n", TmuxSessionTests.tmux32a, TmuxSessionTests.tmux34, TmuxSessionTests.tmux37c,
         "$12\t1792738700\t2\t4\twork\r\n", TmuxSnapshotTests.tmux34, TmuxSnapshotTests.tmux37c,
-        TmuxSnapshotTests.tmux38, "S\t$7\tit's #(id)\n", #"a\\b \033 \\$HOME #(x) z\303\274rich"#,
+        TmuxSnapshotTests.tmux38, TmuxPaneMapTests.tmux34, TmuxPaneMapTests.tmux38,
+        TmuxSnapshotTests.tmux37c + TmuxPaneMapTests.panes("nvim"), "S\t$7\tit's #(id)\n",
+        #"a\\b \033 \\$HOME #(x) z\303\274rich"#,
         #"it's "q"; $(id) #{session_id} a\\b z\303\274rich"#, "main",
     ].map { Array($0.utf8) }
 
@@ -20,7 +22,7 @@ struct TmuxOutputRobustnessTests {
         for _ in 0..<20_000 {
             let count = Int.random(in: 0...96, using: &random)
             let alphabet: [UInt8] =
-                Array("tmux $@0123456789.-abcSWC#\\\t\n\r".utf8) + [0x00, 0x1B, 0xC3, 0xBC, 0xCC, 0x81, 0xFF]
+                Array("tmux $@%0123456789.-abcSWCP#\\\t\n\r".utf8) + [0x00, 0x1B, 0xC3, 0xBC, 0xCC, 0x81, 0xFF]
             // Bytes from all over, or from the characters the parsers look for.
             let bytes =
                 Bool.random(using: &random)
@@ -36,6 +38,7 @@ struct TmuxOutputRobustnessTests {
         var sessions = 0
         var snapshotSessions = 0
         var windows = 0
+        var panes = 0
         var arguments = 0
         for _ in 0..<20_000 {
             var bytes = Self.seeds.randomElement(using: &random)!
@@ -44,7 +47,7 @@ struct TmuxOutputRobustnessTests {
                 switch Int.random(in: 0..<4, using: &random) {
                 case 0: bytes[index] = UInt8.random(in: 0...255, using: &random)
                 case 1: bytes.remove(at: index)
-                case 2: bytes.insert(Array("\t\n$@.-9 \\#".utf8).randomElement(using: &random)!, at: index)
+                case 2: bytes.insert(Array("\t\n$@%.-9 \\#".utf8).randomElement(using: &random)!, at: index)
                 default: bytes.insert(contentsOf: bytes[index..<min(bytes.count, index + 8)], at: index)
                 }
             }
@@ -54,6 +57,7 @@ struct TmuxOutputRobustnessTests {
             let snapshot = Self.checkSnapshot(bytes)
             snapshotSessions += snapshot.sessions.count
             windows += snapshot.sessions.reduce(0) { $0 + $1.windows.count }
+            panes += snapshot.sessions.flatMap(\.windows).reduce(0) { $0 + $1.panes.count }
             if TmuxName.argument(forListed: String(decoding: bytes, as: UTF8.self)) != nil { arguments += 1 }
         }
         // Some edits leave the output readable, and those must read.
@@ -61,6 +65,7 @@ struct TmuxOutputRobustnessTests {
         #expect(sessions > 100)
         #expect(snapshotSessions > 100)
         #expect(windows > 100)
+        #expect(panes > 100)
         #expect(arguments > 100)
     }
 
@@ -91,15 +96,17 @@ struct TmuxOutputRobustnessTests {
     }
 
     /// Reads `bytes` as the tmux browser's lists, and checks that what it accepts follows their
-    /// rules: each session, window and client once, from a line of its own, with identifiers, names
-    /// and numbers that are not negative, windows in order; and names that go back to tmux safely.
+    /// rules: each session, window, pane and client once, from a line of its own, with identifiers,
+    /// names and numbers that are not negative, windows and panes in order; and names that go back to
+    /// tmux safely.
     @discardableResult
     private static func checkSnapshot(_ bytes: [UInt8]) -> TmuxSnapshot {
         let snapshot = TmuxSnapshot(listOutput: bytes)
         let windows = snapshot.sessions.flatMap(\.windows)
         let clients = snapshot.sessions.flatMap(\.clients)
+        let panes = windows.flatMap(\.panes)
         let lines = bytes.count(where: { $0 == UInt8(ascii: "\n") }) + 1
-        #expect(snapshot.sessions.count + windows.count + clients.count <= lines)
+        #expect(snapshot.sessions.count + windows.count + panes.count + clients.count <= lines)
         #expect(Set(snapshot.sessions.map(\.id)).count == snapshot.sessions.count)
         #expect(Set(clients.map(\.name)).count == clients.count)
         for session in snapshot.sessions {
@@ -109,6 +116,15 @@ struct TmuxOutputRobustnessTests {
             #expect(zip(session.windows, session.windows.dropFirst()).allSatisfy { $0.index <= $1.index })
             for window in session.windows {
                 #expect(window.id.hasPrefix("@") && window.id.count > 1 && window.index >= 0)
+                #expect(Set(window.panes.map(\.id)).count == window.panes.count)
+                #expect(zip(window.panes, window.panes.dropFirst()).allSatisfy { $0.index <= $1.index })
+                #expect(window.panes.isEmpty == (window.layout == nil))
+                #expect(window.shownPanes.count <= window.panes.count)
+                if let layout = window.layout { #expect(layout.columns >= 0 && layout.rows >= 0) }
+                for pane in window.panes {
+                    #expect(pane.id.hasPrefix("%") && pane.id.count > 1 && pane.index >= 0)
+                    #expect(pane.left >= 0 && pane.top >= 0 && pane.columns >= 0 && pane.rows >= 0)
+                }
             }
             for client in session.clients {
                 #expect(!client.name.isEmpty && client.columns >= 0 && client.rows >= 0)

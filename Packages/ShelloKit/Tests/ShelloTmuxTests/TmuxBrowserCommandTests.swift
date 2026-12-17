@@ -12,7 +12,7 @@ import Testing
 struct TmuxBrowserCommandTests {
     // MARK: - The lists
 
-    @Test func snapshotListsSessionsWindowsAndClientsInOneClient() async throws {
+    @Test func snapshotListsSessionsWindowsPanesAndClientsInOneClient() async throws {
         let channels = FakeChannels(.printed(TmuxSnapshotTests.tmux37c))
 
         let snapshot = try await Tmux.snapshot(on: channels)
@@ -21,7 +21,8 @@ struct TmuxBrowserCommandTests {
         #expect(
             channels.commands == [
                 "tmux -u list-sessions -F '\(TmuxSnapshot.sessionFormat)' ';' list-windows -a -F "
-                    + "'\(TmuxSnapshot.windowFormat)' ';' list-clients -F '\(TmuxSnapshot.clientFormat)'"
+                    + "'\(TmuxSnapshot.windowFormat)' ';' list-panes -a -F '\(TmuxSnapshot.paneFormat)'"
+                    + " ';' list-clients -F '\(TmuxSnapshot.clientFormat)'"
             ])
     }
 

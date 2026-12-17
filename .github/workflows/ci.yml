@@ -56,6 +56,7 @@ jobs:
               -skip-testing:ShelloUITests/RestoreTests
               -skip-testing:ShelloUITests/PortForwardTests
               -skip-testing:ShelloUITests/TmuxBrowserTests
+              -skip-testing:ShelloUITests/TmuxPaneMapTests
           - suite: ui-files
             tests: >-
               -only-testing:ShelloUITests/ExportImportTests
@@ -66,6 +67,7 @@ jobs:
               -only-testing:ShelloUITests/SSHKeyTests
               -only-testing:ShelloUITests/TerminalTests
               -only-testing:ShelloUITests/TmuxBrowserTests
+              -only-testing:ShelloUITests/TmuxPaneMapTests
           - suite: ui-connect
             tests: >-
               -only-testing:ShelloUITests/ConnectionTests

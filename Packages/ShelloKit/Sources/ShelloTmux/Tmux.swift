@@ -39,14 +39,45 @@ public enum Tmux {
     /// the format's tabs and the names' UTF-8 on as they are, whatever the server's locale.
     static let listSessionsCommand = "tmux -u list-sessions -F \(shellQuoted(TmuxSession.listFormat))"
 
-    /// The command that lists what the tmux browser shows, in one tmux client, so that the three lists
-    /// are of the same moment: the sessions, every session's windows, and the clients, each in its
-    /// format of `TmuxSnapshot`. With `-u`, tmux passes the formats' tabs and the names' UTF-8 on as
-    /// they are, whatever the server's locale.
+    /// The command that lists what the tmux browser shows, in one tmux client, so that the four lists
+    /// are of the same moment: the sessions, every session's windows, every window's panes for the
+    /// pane map, and the clients, each in its format of `TmuxSnapshot`. With `-u`, tmux passes the
+    /// formats' tabs and the names' UTF-8 on as they are, whatever the server's locale.
     public static let snapshotCommand =
         "tmux -u list-sessions -F \(shellQuoted(TmuxSnapshot.sessionFormat))"
         + " ';' list-windows -a -F \(shellQuoted(TmuxSnapshot.windowFormat))"
+        + " ';' list-panes -a -F \(shellQuoted(TmuxSnapshot.paneFormat))"
         + " ';' list-clients -F \(shellQuoted(TmuxSnapshot.clientFormat))"
+
+    /// The command that makes `target`'s pane the active one of its window, then that window its
+    /// session's current one, as a tap on a pane in the pane map does (GLOSSARY). Both target
+    /// identifiers, never names: `select-pane` finds the pane only in that window of that session, so
+    /// a pane that closed or moved to another window fails it, and tmux skips the rest of the command,
+    /// and selects nothing else. tmux unzooms a zoomed window when another of its panes is selected.
+    public static func selectCommand(_ target: TmuxPaneTarget) -> String {
+        "tmux select-pane -t \(shellQuoted("\(target.session):\(target.window).\(target.pane)"))"
+            + " ';' select-window -t \(shellQuoted("\(target.session):\(target.window)"))"
+    }
+
+    /// Selects `target`'s window and pane on the server, on a hidden channel (`selectCommand(_:)`).
+    /// - Returns: `.selected`, or `.gone` when the pane, its window or its session is no longer
+    ///   there, or no tmux server runs any more.
+    /// - Throws: `TmuxError` when tmux fails otherwise; the `SSHError` of the connection; or
+    ///   `CancellationError`.
+    public static func select(_ target: TmuxPaneTarget, on channels: some HiddenChannels) async throws
+        -> TmuxSelection
+    {
+        let result = try await channels.run(selectCommand(target))
+        guard result.exitStatus == 0 else {
+            let message = String(decoding: result.errorOutput, as: UTF8.self)
+            let goneMessages = ["can't find pane", "can't find window", "can't find session"]
+            if isNoServer(result) || (result.exitStatus == 1 && goneMessages.contains { message.contains($0) }) {
+                return .gone
+            }
+            throw TmuxError.commandFailed(exitStatus: result.exitStatus, TmuxCheck.detail(of: result))
+        }
+        return .selected
+    }
 
     /// Checks tmux on the server on a hidden channel: `tmux -V`, with the `PATH` the server gives a
     /// command, as `ssh host tmux -V` runs it. A tmux that only the login shell's profile puts on the
@@ -231,6 +262,37 @@ public enum Tmux {
         }
         return quoted + "'"
     }
+}
+
+/// A pane of a window of a session, by tmux's identifiers for them, as commands target it: never by
+/// name, which another session, window or pane may have too.
+public struct TmuxPaneTarget: Hashable, Sendable {
+    /// The session's identifier, such as `$1`.
+    public let session: String
+    /// The window's identifier, such as `@2`.
+    public let window: String
+    /// The pane's identifier, such as `%3`.
+    public let pane: String
+
+    /// The target, or nil unless each identifier is its marker and digits, as tmux lists them.
+    public init?(session: String, window: String, pane: String) {
+        func isIdentifier(_ text: String, _ marker: Character) -> Bool {
+            text.first == marker && text.count > 1 && text.count <= 19
+                && text.dropFirst().allSatisfy { $0.isASCII && $0.isNumber }
+        }
+        guard isIdentifier(session, "$"), isIdentifier(window, "@"), isIdentifier(pane, "%") else { return nil }
+        self.session = session
+        self.window = window
+        self.pane = pane
+    }
+}
+
+/// What `Tmux.select(_:on:)` did.
+public enum TmuxSelection: Hashable, Sendable {
+    /// The pane is its window's active one, and the window its session's current one.
+    case selected
+    /// The pane, its window or its session is gone, or no longer where it was: nothing was selected.
+    case gone
 }
 
 /// What `Tmux.check(on:)` found on the server.

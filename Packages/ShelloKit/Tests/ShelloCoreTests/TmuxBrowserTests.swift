@@ -434,6 +434,38 @@ struct TmuxBrowserTests {
         return tab
     }
 
+    // MARK: - The pane map
+
+    /// A tap on a pane selects it on the connection the browser lists over, by identifiers, then
+    /// lists again, so that the map shows the server's state.
+    @Test func selectingAPaneRunsOnTheTabsConnectionAndListsAgain() async throws {
+        let host = TabTest.host()
+        let tab = try await activeTab(host)
+        let browser = tabs.tmuxBrowser(for: host)
+        let run = Task { await browser.run() }
+        await waitUntil { browser.listed != nil }
+        let connection = try #require(server.connections.first)
+        let listings = connection.commands.count(where: { $0 == Tmux.snapshotCommand })
+        let target = try #require(TmuxPaneTarget(session: "$0", window: "@1", pane: "%4"))
+
+        #expect(await browser.select(target) == .selected)
+
+        #expect(connection.commands.contains("tmux select-pane -t '$0:@1.%4' ';' select-window -t '$0:@1'"))
+        #expect(connection.commands.count(where: { $0 == Tmux.snapshotCommand }) > listings)
+        #expect(server.connections.count == 1)
+        run.cancel()
+        await run.value
+        await tabs.close(tab).value
+    }
+
+    @Test func selectingAPaneOnceTheBrowserStoppedSelectsNothing() async throws {
+        let browser = tabs.tmuxBrowser(for: TabTest.host())
+        let target = try #require(TmuxPaneTarget(session: "$0", window: "@1", pane: "%4"))
+
+        #expect(await browser.select(target) == .failed("The tmux browser isn’t listing."))
+        #expect(server.connections.isEmpty)
+    }
+
     private func activeTab(_ host: Host) async throws -> TerminalTab<FakeTerminal> {
         let tab = tabs.open(host)
         await waitUntil { tab.state == .active }

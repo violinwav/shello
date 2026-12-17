@@ -163,24 +163,28 @@ public final class TmuxBrowser {
         }
     }
 
+    /// The hidden channels the browser asks tmux on now: a connected tab's, unless the server refused
+    /// one beside its shell, or else the browser's own connection, made now if need be; nil, saying
+    /// why, if it could not be made.
+    private func currentChannels() async -> (channels: any HiddenChannels, isTab: Bool)? {
+        let chosen: (channels: any HiddenChannels, isTab: Bool)
+        if !tabRefusesChannels, let tab = tabChannels() {
+            // A tab connected meanwhile: its connection is enough.
+            await closeOwnConnection()
+            chosen = (tab, true)
+        } else if let ownConnection {
+            chosen = (RetryingChannels(channels: ownConnection, sleep: services.sleep), false)
+        } else {
+            guard let opened = await openOwnConnection() else { return nil }
+            chosen = (RetryingChannels(channels: opened, sleep: services.sleep), false)
+        }
+        usesOwnConnection = !chosen.isTab
+        return chosen
+    }
+
     private func list() async {
         while !Task.isCancelled {
-            let channels: any HiddenChannels
-            let isTab: Bool
-            if !tabRefusesChannels, let tab = tabChannels() {
-                // A tab connected meanwhile: its connection is enough.
-                await closeOwnConnection()
-                channels = tab
-                isTab = true
-            } else if let ownConnection {
-                channels = RetryingChannels(channels: ownConnection, sleep: services.sleep)
-                isTab = false
-            } else {
-                guard let opened = await openOwnConnection() else { return }
-                channels = RetryingChannels(channels: opened, sleep: services.sleep)
-                isTab = false
-            }
-            usesOwnConnection = !isTab
+            guard let (channels, isTab) = await currentChannels() else { return }
             do {
                 try await list(on: channels, isTab: isTab)
                 return
@@ -223,6 +227,51 @@ public final class TmuxBrowser {
         state = .listed(snapshot)
         listedAt = now()
         refreshProblem = nil
+    }
+
+    // MARK: - The pane map
+
+    /// What a tap on a pane in the pane map (GLOSSARY) did.
+    public enum PaneSelection: Equatable, Sendable {
+        /// The pane is its window's active one, and the window its session's current one.
+        case selected
+        /// The pane is no longer there, or no longer in that window: nothing was selected.
+        case gone
+        /// tmux could not be asked, for the reason given.
+        case failed(String)
+    }
+
+    /// Makes `target`'s pane its window's active one and the window its session's current one, on a
+    /// hidden channel of the connection the browser lists over (`Tmux.select(_:on:)`), then lists
+    /// again, so that the map shows what the server has now. Does nothing unless the browser runs.
+    public func select(_ target: TmuxPaneTarget) async -> PaneSelection {
+        guard isRunning else { return .failed("The tmux browser isn’t listing.") }
+        let selection = await selectOnce(target)
+        await refresh()
+        return selection
+    }
+
+    private func selectOnce(_ target: TmuxPaneTarget) async -> PaneSelection {
+        while !Task.isCancelled {
+            guard let (channels, isTab) = await currentChannels() else {
+                return .failed("Shello couldn’t connect to select the pane.")
+            }
+            do {
+                return switch try await Tmux.select(target, on: channels) {
+                case .selected: .selected
+                case .gone: .gone
+                }
+            } catch SSHError.channelRefused(let reason) where isTab {
+                Self.logger.info("The server refused a hidden channel beside the tab's shell: \(reason)")
+                tabRefusesChannels = true
+            } catch is CancellationError {
+                break
+            } catch {
+                if !isTab, error is SSHError { await closeOwnConnection() }
+                return .failed(Self.reason(for: error))
+            }
+        }
+        return .failed("Selecting the pane was cancelled.")
     }
 
     /// Shows `reason`: beside the sessions last listed, if any, or instead of them.

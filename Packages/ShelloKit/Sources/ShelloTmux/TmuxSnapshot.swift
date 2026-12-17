@@ -1,6 +1,7 @@
 // What a tmux server runs, as the tmux browser lists it (README section 8, docs/spec/STACK.md section
-// 7.6): its sessions, their windows and the clients attached to them, from one tmux command that
-// runs `list-sessions`, `list-windows -a` and `list-clients` in explicit formats. The output comes
+// 7.6): its sessions, their windows with their panes, and the clients attached to them, from one
+// tmux command that runs `list-sessions`, `list-windows -a`, `list-panes -a` and `list-clients` in
+// explicit formats. The output comes
 // from a server that Shello does not control, so the parser reads any bytes without trapping, in
 // time proportional to them. Fuzz/TmuxOutput fuzzes it.
 //
@@ -73,14 +74,79 @@ public struct TmuxSnapshot: Hashable, Sendable {
         public let hasActivity: Bool
         /// Whether a program in the window rang the bell since the window was last current.
         public let hasBell: Bool
+        /// The window's size and whether it is zoomed, as its panes' lines give them; nil when no
+        /// pane of the window was listed.
+        public var layout: Layout?
+        /// The window's panes, by index: tmux's order, which its `display-panes` numbers show.
+        public var panes: [Pane]
 
-        public init(id: String, index: Int, name: String, isActive: Bool, hasActivity: Bool, hasBell: Bool) {
+        public init(
+            id: String, index: Int, name: String, isActive: Bool, hasActivity: Bool, hasBell: Bool,
+            layout: Layout? = nil, panes: [Pane] = []
+        ) {
             self.id = id
             self.index = index
             self.name = name
             self.isActive = isActive
             self.hasActivity = hasActivity
             self.hasBell = hasBell
+            self.layout = layout
+            self.panes = panes
+        }
+
+        /// The panes the window shows, as the pane map (GLOSSARY) draws them: all of them, or only
+        /// the active one when the window is zoomed. tmux gives a zoomed window's active pane the
+        /// whole window, and leaves the others where they were before the zoom, under it.
+        public var shownPanes: [Pane] {
+            guard layout?.isZoomed == true, let active = panes.first(where: \.isActive) else { return panes }
+            return [active]
+        }
+    }
+
+    /// A window's size, in columns and rows, and whether one pane fills it (`resize-pane -Z`).
+    public struct Layout: Hashable, Sendable {
+        public let columns: Int
+        public let rows: Int
+        public let isZoomed: Bool
+
+        public init(columns: Int, rows: Int, isZoomed: Bool) {
+            self.columns = columns
+            self.rows = rows
+            self.isZoomed = isZoomed
+        }
+    }
+
+    /// A pane of a window: where it is in the window, in columns and rows from its top left corner,
+    /// and what runs in it.
+    public struct Pane: Hashable, Sendable, Identifiable {
+        /// tmux's identifier for the pane, such as `%5`, which it keeps while the pane exists, even
+        /// when the pane moves to another window.
+        public let id: String
+        /// The pane's index in its window.
+        public let index: Int
+        /// The pane's left column and top row in the window, from 0.
+        public let left: Int
+        public let top: Int
+        /// The pane's size, in columns and rows, without the borders between panes.
+        public let columns: Int
+        public let rows: Int
+        /// Whether the pane is its window's active one, where keys typed in the window go.
+        public let isActive: Bool
+        /// The name of the program in the foreground of the pane, such as `zsh` or `nvim`, as the
+        /// server's process table gives it: any program can choose it, so it is data. It may be empty.
+        public let command: String
+
+        public init(
+            id: String, index: Int, left: Int, top: Int, columns: Int, rows: Int, isActive: Bool, command: String
+        ) {
+            self.id = id
+            self.index = index
+            self.left = left
+            self.top = top
+            self.columns = columns
+            self.rows = rows
+            self.isActive = isActive
+            self.command = command
         }
     }
 
@@ -124,21 +190,34 @@ public struct TmuxSnapshot: Hashable, Sendable {
         "W\t#{session_id}\t#{window_id}\t#{window_index}\t#{window_active}\t#{window_activity_flag}"
         + "\t#{window_bell_flag}\t#{window_name}"
 
+    /// The format of a pane's line, which `list-panes -a` prints for every pane of every window of every
+    /// session: `P`, its session and window, the window's size and zoom flag, the pane's fields, and
+    /// the pane's current command last. A window's size and zoom repeat on each of its panes' lines,
+    /// so that the window's own line keeps the format the browser had before the pane map. A window
+    /// linked to several sessions has its panes listed once for each.
+    public static let paneFormat =
+        "P\t#{session_id}\t#{window_id}\t#{window_width}\t#{window_height}\t#{window_zoomed_flag}"
+        + "\t#{pane_id}\t#{pane_index}\t#{pane_left}\t#{pane_top}\t#{pane_width}\t#{pane_height}\t#{pane_active}"
+        + "\t#{pane_current_command}"
+
     /// The format of a client's line: `C`, the session it shows, its fields and its name last.
     public static let clientFormat =
         "C\t#{session_id}\t#{client_created}\t#{client_activity}\t#{client_width}\t#{client_height}\t#{client_name}"
 
     // MARK: - Reading
 
-    /// The snapshot in what `list-sessions -F sessionFormat`, `list-windows -a -F windowFormat` and
-    /// `list-clients -F clientFormat` printed, in any order. A line in none of these formats, such
-    /// as one the server's shell printed as it started, is left out, and so are a window or a client
-    /// of a session that is not listed, and a session, window or client listed twice.
+    /// The snapshot in what `list-sessions -F sessionFormat`, `list-windows -a -F windowFormat`,
+    /// `list-panes -a -F paneFormat` and `list-clients -F clientFormat` printed, in any order. A line
+    /// in none of these formats, such as one the server's shell printed as it started, is left out,
+    /// and so are a window or a client of a session that is not listed, a pane of a window that is
+    /// not, and a session, window, pane or client listed twice. A window takes its layout from the
+    /// first of its panes' lines.
     public init(listOutput output: some Collection<UInt8>) {
         var sessions: [Session] = []
         var sessionIndices: [String: Int] = [:]
         var windows: [(session: String, window: Window)] = []
         var clients: [(session: String, client: Client)] = []
+        var panes: [PaneLine] = []
         for rawLine in Array(output).split(separator: UInt8(ascii: "\n")) {
             // A line printed with \r\n, as a pseudo-terminal would.
             let line = rawLine.last == UInt8(ascii: "\r") ? rawLine.dropLast() : rawLine
@@ -154,16 +233,29 @@ public struct TmuxSnapshot: Hashable, Sendable {
                 if let window = Self.window(in: fields) { windows.append(window) }
             case UInt8(ascii: "C"):
                 if let client = Self.client(in: fields) { clients.append(client) }
+            case UInt8(ascii: "P"):
+                if let pane = Self.pane(in: fields) { panes.append(pane) }
             default:
                 continue
             }
         }
-        var windowIDs: Set<String> = []
+        // Where each listed window is, by its session and identifier.
+        var windowPositions: [String: (session: Int, window: Int)] = [:]
         for (session, window) in windows {
-            guard let index = sessionIndices[session], windowIDs.insert("\(session) \(window.id)").inserted else {
-                continue
-            }
+            let key = "\(session) \(window.id)"
+            guard let index = sessionIndices[session], windowPositions[key] == nil else { continue }
+            windowPositions[key] = (index, sessions[index].windows.count)
             sessions[index].windows.append(window)
+        }
+        var paneIDs: Set<String> = []
+        for line in panes {
+            guard let (index, windowIndex) = windowPositions["\(line.session) \(line.window)"],
+                paneIDs.insert("\(line.session) \(line.window) \(line.pane.id)").inserted
+            else { continue }
+            if sessions[index].windows[windowIndex].layout == nil {
+                sessions[index].windows[windowIndex].layout = line.layout
+            }
+            sessions[index].windows[windowIndex].panes.append(line.pane)
         }
         var clientNames: Set<String> = []
         for (session, client) in clients {
@@ -172,6 +264,9 @@ public struct TmuxSnapshot: Hashable, Sendable {
         }
         for index in sessions.indices {
             sessions[index].windows.sort { $0.index < $1.index }
+            for windowIndex in sessions[index].windows.indices {
+                sessions[index].windows[windowIndex].panes.sort { $0.index < $1.index }
+            }
         }
         self.sessions = sessions
     }
@@ -200,6 +295,33 @@ public struct TmuxSnapshot: Hashable, Sendable {
             id: id, index: index, name: String(decoding: fields[6], as: UTF8.self), isActive: isActive,
             hasActivity: hasActivity, hasBell: hasBell)
         return (session, window)
+    }
+
+    /// A pane's line: its session and window, the window's layout, and the pane.
+    private struct PaneLine {
+        let session: String
+        let window: String
+        let layout: Layout
+        let pane: Pane
+    }
+
+    /// A pane's session, window and fields, after its tag, or nil if they are not a pane's.
+    private static func pane(in line: ArraySlice<UInt8>) -> PaneLine? {
+        let fields = TmuxFields.split(line, into: 13)
+        guard fields.count == 13, let session = TmuxFields.identifier(fields[0], marker: "$"),
+            let window = TmuxFields.identifier(fields[1], marker: "@"), let columns = TmuxFields.number(in: fields[2]),
+            let rows = TmuxFields.number(in: fields[3]), let isZoomed = TmuxFields.flag(fields[4]),
+            let id = TmuxFields.identifier(fields[5], marker: "%"), let index = TmuxFields.number(in: fields[6]),
+            let left = TmuxFields.number(in: fields[7]), let top = TmuxFields.number(in: fields[8]),
+            let paneColumns = TmuxFields.number(in: fields[9]), let paneRows = TmuxFields.number(in: fields[10]),
+            let isActive = TmuxFields.flag(fields[11])
+        else { return nil }
+        let pane = Pane(
+            id: id, index: index, left: left, top: top, columns: paneColumns, rows: paneRows, isActive: isActive,
+            command: String(decoding: fields[12], as: UTF8.self))
+        return PaneLine(
+            session: session, window: window, layout: Layout(columns: columns, rows: rows, isZoomed: isZoomed),
+            pane: pane)
     }
 
     /// A client's session and fields, after its tag, or nil if they are not a client's.
@@ -246,7 +368,8 @@ enum TmuxFields {
         line.split(separator: UInt8(ascii: "\t"), maxSplits: count - 1, omittingEmptySubsequences: false)
     }
 
-    /// An identifier, such as `$3` for a session or `@2` for a window: `marker`, then a number.
+    /// An identifier, such as `$3` for a session, `@2` for a window or `%5` for a pane: `marker`, then
+    /// a number.
     static func identifier(_ field: ArraySlice<UInt8>, marker: Unicode.Scalar) -> String? {
         guard field.first == UInt8(ascii: marker), let number = number(in: field.dropFirst()) else { return nil }
         return "\(marker)\(number)"

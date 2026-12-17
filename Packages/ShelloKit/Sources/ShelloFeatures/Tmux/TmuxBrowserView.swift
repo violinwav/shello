@@ -6,7 +6,8 @@ import SwiftUI
 /// The tmux browser (GLOSSARY, README section 8): the host's tmux sessions, attached ones first,
 /// each with whether and how many clients are attached, its windows with the current one and their
 /// activity and bell flags, its last activity and when it started. A tap on a session attaches it in
-/// a new tab, or shows the tab of this window that already shows it.
+/// a new tab, or shows the tab of this window that already shows it. Panes, beside each session,
+/// opens its pane map (`TmuxPaneMapView`).
 ///
 /// It lists them as it appears, every few seconds while it shows and Shello is in front, and on pull
 /// to refresh or Refresh; once it goes, or Shello leaves the foreground, it stops, and the connection
@@ -23,6 +24,8 @@ struct TmuxBrowserView: View {
     var close: (() -> Void)?
     @Environment(TerminalTabsModel.self) private var tabs: TerminalTabsModel?
     @Environment(\.scenePhase) private var scenePhase
+    /// The session whose pane map shows, by tmux's identifier.
+    @State private var mappedSessionID: String?
 
     init(browser: TmuxBrowser, attach: @escaping (TmuxChosenSession) -> Void, close: (() -> Void)? = nil) {
         _browser = State(initialValue: browser)
@@ -86,6 +89,9 @@ struct TmuxBrowserView: View {
             await browser.run()
         }
         .questionSheet(item: { browser.prompt }, dismissed: browser.dismissPrompt, content: questionSheet)
+        .navigationDestination(item: $mappedSessionID) { sessionID in
+            TmuxPaneMapView(browser: browser, sessionID: sessionID, attach: attach)
+        }
     }
 
     /// The sheet that asks `prompt` of the user, for the browser's own connection.
@@ -136,7 +142,30 @@ struct TmuxBrowserView: View {
         }
     }
 
+    /// A session's row: the session, whose tap attaches it, and Panes, which opens its pane map.
     private func row(_ session: TmuxSnapshot.Session, at reference: Date) -> some View {
+        HStack(spacing: 8) {
+            attachButton(session, at: reference)
+            Button {
+                mappedSessionID = session.id
+            } label: {
+                Image(systemName: "rectangle.split.2x1")
+                    .font(Typography.rowTitle)
+                    .foregroundStyle(Palette.accentInk)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.borderless)
+            .help("Panes")
+            .accessibilityLabel("Panes")
+            .accessibilityValue(TmuxBrowserDisplay.shown(session.name))
+            .accessibilityHint("Shows the panes of the session’s windows.")
+            .accessibilityInputLabels(["Panes", "Panes of \(TmuxBrowserDisplay.shown(session.name))"])
+            .accessibilityIdentifier("tmux-panes")
+        }
+    }
+
+    private func attachButton(_ session: TmuxSnapshot.Session, at reference: Date) -> some View {
         let chosen = TmuxChosenSession(name: session.name)
         let isShownInTab = chosen.map { tabs?.tabs.tab(of: browser.host.id, showing: $0) != nil } ?? false
         return Button {

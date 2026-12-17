@@ -6,8 +6,9 @@
 // format, as what the tmux browser's lists printed (`TmuxSnapshot`), as what `new-session -P`
 // printed, and as a name tmux lists. Nothing may trap, and what the parsers accept must follow their
 // rules: a version whose name is printable ASCII, at most 32 bytes, and reads back as the same
-// version; sessions, windows and clients with identifiers, names and numbers that are not negative,
-// each once, no more of them than lines; and a name that Shello gives back to tmux without control
+// version; sessions, windows, panes and clients with identifiers, names and numbers that are not
+// negative, each once, no more of them than lines, windows and panes in order, and a window with a
+// layout exactly when it has panes; and a name that Shello gives back to tmux without control
 // characters, each `#` doubled.
 
 @_cdecl("LLVMFuzzerTestOneInput")
@@ -51,7 +52,9 @@ public func fuzzTestOneInput(_ data: UnsafeRawPointer?, _ count: Int) -> CInt {
 private func checkSnapshot(_ snapshot: TmuxSnapshot, lines: Int) {
     let windows = snapshot.sessions.flatMap(\.windows)
     let clients = snapshot.sessions.flatMap(\.clients)
-    precondition(snapshot.sessions.count + windows.count + clients.count <= lines, "More entries than lines")
+    let panes = windows.flatMap(\.panes)
+    precondition(
+        snapshot.sessions.count + windows.count + panes.count + clients.count <= lines, "More entries than lines")
     precondition(Set(snapshot.sessions.map(\.id)).count == snapshot.sessions.count, "A session listed twice")
     precondition(Set(clients.map(\.name)).count == clients.count, "A client listed twice")
     for session in snapshot.sessions {
@@ -66,6 +69,7 @@ private func checkSnapshot(_ snapshot: TmuxSnapshot, lines: Int) {
         for window in session.windows {
             precondition(window.id.first == "@" && window.id.count > 1, "A window without an identifier")
             precondition(window.index >= 0, "A negative window index")
+            checkPanes(of: window)
         }
         for client in session.clients {
             precondition(!client.name.isEmpty, "A client without a name")
@@ -74,6 +78,23 @@ private func checkSnapshot(_ snapshot: TmuxSnapshot, lines: Int) {
                 "A negative number")
         }
         checkName(session.name)
+    }
+}
+
+private func checkPanes(of window: TmuxSnapshot.Window) {
+    precondition(Set(window.panes.map(\.id)).count == window.panes.count, "A pane listed twice")
+    precondition(
+        zip(window.panes, window.panes.dropFirst()).allSatisfy { $0.index <= $1.index }, "Panes out of order")
+    precondition(window.panes.isEmpty == (window.layout == nil), "A layout without panes, or panes without one")
+    precondition(window.shownPanes.count <= window.panes.count, "More panes shown than listed")
+    if let layout = window.layout {
+        precondition(layout.columns >= 0 && layout.rows >= 0, "A negative window size")
+    }
+    for pane in window.panes {
+        precondition(pane.id.first == "%" && pane.id.count > 1, "A pane without an identifier")
+        precondition(
+            pane.index >= 0 && pane.left >= 0 && pane.top >= 0 && pane.columns >= 0 && pane.rows >= 0,
+            "A negative number")
     }
 }
 
