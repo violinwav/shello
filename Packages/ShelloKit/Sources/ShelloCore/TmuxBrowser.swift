@@ -246,32 +246,95 @@ public final class TmuxBrowser {
     /// again, so that the map shows what the server has now. Does nothing unless the browser runs.
     public func select(_ target: TmuxPaneTarget) async -> PaneSelection {
         guard isRunning else { return .failed("The tmux browser isn’t listing.") }
-        let selection = await selectOnce(target)
+        let selection: PaneSelection =
+            switch await onChannels("select the pane", { try await Tmux.select(target, on: $0) }) {
+            case .success(.selected): .selected
+            case .success(.gone): .gone
+            case .failure(let failure): .failed(failure.reason)
+            }
         await refresh()
         return selection
     }
 
-    private func selectOnce(_ target: TmuxPaneTarget) async -> PaneSelection {
+    // MARK: - Actions
+
+    /// What a tmux action (`perform(_:)`) did.
+    public enum ActionResult: Equatable, Sendable {
+        /// tmux carried it out, or found what it targets gone (`TmuxActionOutcome`).
+        case done(TmuxActionOutcome)
+        /// It failed, for the reason given: tmux's own message, or the connection's.
+        case failed(String)
+    }
+
+    /// Called once a session that a tab of the window may show was renamed: with its name as tmux
+    /// listed it before, and as tmux lists it now, so that the tab follows it.
+    @ObservationIgnored var onSessionRenamed: (@MainActor (_ from: TmuxChosenSession, _ to: TmuxChosenSession) -> Void)?
+
+    /// Carries out `action` on a hidden channel of the connection the browser lists over
+    /// (`Tmux.perform(_:on:)`), then lists again, so that the browser and its map show what the
+    /// server has now. A session renamed is followed by the tabs of the window that show it
+    /// (`onSessionRenamed`). Does nothing unless the browser runs.
+    public func perform(_ action: TmuxAction) async -> ActionResult {
+        guard isRunning else { return .failed("The tmux browser isn’t listing.") }
+        var renamedFrom: TmuxChosenSession?
+        if case .renameSession(let target, _) = action, case .listed(let snapshot) = state,
+            let session = snapshot.sessions.first(where: { $0.id == target.session })
+        {
+            renamedFrom = TmuxChosenSession(name: session.name)
+        }
+        let result: ActionResult =
+            switch await onChannels("carry out the tmux action", { try await Tmux.perform(action, on: $0) }) {
+            case .success(let outcome): .done(outcome)
+            case .failure(let failure): .failed(failure.reason)
+            }
+        if let renamedFrom, case .done(let outcome) = result {
+            switch outcome {
+            case .renamed(let name), .renamedOtherwise(let name):
+                if let renamedTo = TmuxChosenSession(name: name), renamedTo != renamedFrom {
+                    onSessionRenamed?(renamedFrom, renamedTo)
+                }
+            default:
+                break
+            }
+        }
+        await refresh()
+        return result
+    }
+
+    /// Why an action on the server failed.
+    public struct ActionFailure: Error, Equatable {
+        public let reason: String
+    }
+
+    /// Runs `body` on the hidden channels the browser asks tmux on now, as listing does: a connected
+    /// tab's, or else the browser's own connection; once more on the browser's own if the server
+    /// refused a channel beside the tab's shell. `purpose` says, after "Shello couldn’t connect to",
+    /// what it was for.
+    private func onChannels<Value: Sendable>(
+        _ purpose: String, _ body: (any HiddenChannels) async throws -> Value
+    ) async -> Result<Value, ActionFailure> {
         while !Task.isCancelled {
             guard let (channels, isTab) = await currentChannels() else {
-                return .failed("Shello couldn’t connect to select the pane.")
+                return .failure(ActionFailure(reason: "Shello couldn’t connect to \(purpose)."))
             }
             do {
-                return switch try await Tmux.select(target, on: channels) {
-                case .selected: .selected
-                case .gone: .gone
-                }
+                return .success(try await body(channels))
             } catch SSHError.channelRefused(let reason) where isTab {
                 Self.logger.info("The server refused a hidden channel beside the tab's shell: \(reason)")
                 tabRefusesChannels = true
             } catch is CancellationError {
                 break
+            } catch TmuxError.commandFailed(_, let message) {
+                // tmux's own words.
+                return .failure(ActionFailure(reason: message))
+            } catch TmuxError.unusableName {
+                return .failure(ActionFailure(reason: "tmux would change that name, so Shello didn’t keep it."))
             } catch {
                 if !isTab, error is SSHError { await closeOwnConnection() }
-                return .failed(Self.reason(for: error))
+                return .failure(ActionFailure(reason: Self.reason(for: error)))
             }
         }
-        return .failed("Selecting the pane was cancelled.")
+        return .failure(ActionFailure(reason: "Cancelled before tmux was asked."))
     }
 
     /// Shows `reason`: beside the sessions last listed, if any, or instead of them.

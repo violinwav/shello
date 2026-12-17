@@ -4,12 +4,14 @@
 //
 // Each input is read as what `tmux -V` printed, as what `tmux list-sessions -F` printed in Shello's
 // format, as what the tmux browser's lists printed (`TmuxSnapshot`), as what `new-session -P`
-// printed, and as a name tmux lists. Nothing may trap, and what the parsers accept must follow their
-// rules: a version whose name is printable ASCII, at most 32 bytes, and reads back as the same
-// version; sessions, windows, panes and clients with identifiers, names and numbers that are not
-// negative, each once, no more of them than lines, windows and panes in order, and a window with a
-// layout exactly when it has panes; and a name that Shello gives back to tmux without control
-// characters, each `#` doubled.
+// printed, as the pane that the tmux actions' `new-window -P`, `split-window -P` and
+// `display-message -p` printed, and as a name tmux lists. Nothing may trap, and what the parsers
+// accept must follow their rules: a version whose name is printable ASCII, at most 32 bytes, and
+// reads back as the same version; sessions, windows, panes and clients with identifiers, names and
+// numbers that are not negative, each once, no more of them than lines, windows and panes in order,
+// and a window with a layout exactly when it has panes; a printed pane with its three identifiers;
+// and a name that Shello gives back to tmux without control characters, each `#` doubled and a `;`
+// at its end after a backslash, so that it reads back as the name.
 
 @_cdecl("LLVMFuzzerTestOneInput")
 public func fuzzTestOneInput(_ data: UnsafeRawPointer?, _ count: Int) -> CInt {
@@ -43,6 +45,14 @@ public func fuzzTestOneInput(_ data: UnsafeRawPointer?, _ count: Int) -> CInt {
     if let started = TmuxSnapshot.startedSession(in: bytes) {
         precondition(started.id.first == "$" && started.id.count > 1, "A started session without an identifier")
         precondition(!started.name.isEmpty, "A started session without a name")
+    }
+
+    if let printed = TmuxSnapshot.printedPane(in: bytes) {
+        precondition(
+            printed.session.first == "$" && printed.session.count > 1 && printed.window.first == "@"
+                && printed.window.count > 1 && printed.pane.first == "%" && printed.pane.count > 1,
+            "A printed pane without its identifiers")
+        precondition(!printed.windowName.contains("\n"), "A printed pane's window name over two lines")
     }
 
     checkName(String(decoding: bytes, as: UTF8.self))
@@ -103,6 +113,11 @@ private func checkName(_ listed: String) {
     precondition(!argument.unicodeScalars.contains(where: TmuxName.isControl), "A control character given to tmux")
     guard let bytes = TmuxName.unescaped(listed) else { preconditionFailure("An argument for no name") }
     var scalars = Array(argument.unicodeScalars)[...]
+    if scalars.last == ";" {
+        // tmux ends a command at an argument that ends in `;`, unless a backslash comes before it.
+        precondition(scalars.dropLast().last == "\\", "A ; at the end that tmux would read as the end of a command")
+        scalars.remove(at: scalars.index(before: scalars.index(before: scalars.endIndex)))
+    }
     var name: [Unicode.Scalar] = []
     while let scalar = scalars.popFirst() {
         if scalar == "#" {

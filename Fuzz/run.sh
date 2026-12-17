@@ -75,8 +75,9 @@ docker run --rm --volume "$REPO:/shello:ro" --workdir /tmp --env "SECONDS_PER_TA
     # the day; sessions as tmux 3.4 lists them; what the tmux browser lists, as tmux 3.4 lists it, with
     # a name whose backslash it escaped and one with a quote, a semicolon and $(); the panes
     # of the pane map, as tmux 3.4 lists a window split three ways and a zoomed one; a session that
-    # new-session started; and a name with escapes, a $ that tmux 3.4 escaped and a #(). Octal
-    # escapes stand for the backslashes, quotes and apostrophes.
+    # new-session started; the pane that new-window printed for a tmux action; a name that ends in a
+    # semicolon; and a name with escapes, a $ that tmux 3.4 escaped and a #(). Octal escapes stand
+    # for the backslashes, quotes and apostrophes.
     mkdir -p tmux-output-corpus
     printf "tmux 3.4\n" >tmux-output-corpus/version
     printf "tmux 3.7c\n" >tmux-output-corpus/version-with-letter
@@ -99,6 +100,8 @@ docker run --rm --volume "$REPO:/shello:ro" --workdir /tmp --env "SECONDS_PER_TA
         >>tmux-output-corpus/panes
     printf "P\t\$0\t@1\t80\t24\t1\t%%4\t1\t0\t0\t80\t24\t1\tsh\n" >>tmux-output-corpus/panes
     printf "S\t\$7\tit\047s ##(id)\n" >tmux-output-corpus/started-session
+    printf "N\t\$1\t@2\t%%3\tw ##{x} \$(id);\n" >tmux-output-corpus/printed-pane
+    printf "w x;" >tmux-output-corpus/name-ending-in-semicolon
     printf "a\134\134b \134033 \134\134\$HOME #(x) z\134303\134274rich\n" >tmux-output-corpus/escaped-name
     fuzz tmux-output
 

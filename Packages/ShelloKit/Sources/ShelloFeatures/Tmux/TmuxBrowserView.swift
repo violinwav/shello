@@ -7,7 +7,9 @@ import SwiftUI
 /// each with whether and how many clients are attached, its windows with the current one and their
 /// activity and bell flags, its last activity and when it started. A tap on a session attaches it in
 /// a new tab, or shows the tab of this window that already shows it. Panes, beside each session,
-/// opens its pane map (`TmuxPaneMapView`).
+/// opens its pane map (`TmuxPaneMapView`). Actions, beside it, and the row's context menu, swipe
+/// actions and VoiceOver actions, rename, kill or detach the session, or make a window in it; New
+/// Session in the toolbar starts a session and attaches it (`TmuxActions`).
 ///
 /// It lists them as it appears, every few seconds while it shows and Shello is in front, and on pull
 /// to refresh or Refresh; once it goes, or Shello leaves the foreground, it stops, and the connection
@@ -26,9 +28,12 @@ struct TmuxBrowserView: View {
     @Environment(\.scenePhase) private var scenePhase
     /// The session whose pane map shows, by tmux's identifier.
     @State private var mappedSessionID: String?
+    /// The actions of the rows and the toolbar.
+    @State private var actions: TmuxActions
 
     init(browser: TmuxBrowser, attach: @escaping (TmuxChosenSession) -> Void, close: (() -> Void)? = nil) {
         _browser = State(initialValue: browser)
+        _actions = State(initialValue: TmuxActions(browser: browser))
         self.attach = attach
         self.close = close
     }
@@ -75,11 +80,17 @@ struct TmuxBrowserView: View {
                         .keyboardShortcut(.cancelAction)
                 }
             }
-            ToolbarItem(placement: .primaryAction) {
+            ToolbarItemGroup(placement: .primaryAction) {
                 Button("Refresh", systemImage: "arrow.clockwise") {
                     Task { await browser.refresh() }
                 }
                 .keyboardShortcut("r")
+                Button("New Session", systemImage: "plus") { actions.askNewSession() }
+                    .keyboardShortcut("n")
+                    .disabled(!canAct)
+                    // For Voice Control: the toolbar shows only the symbol.
+                    .accessibilityInputLabels(["New Session", "New tmux Session"])
+                    .accessibilityIdentifier("tmux-new-session")
             }
         }
         // While the browser shows and Shello is in front: an inactive scene, such as under Face ID's
@@ -92,6 +103,25 @@ struct TmuxBrowserView: View {
         .navigationDestination(item: $mappedSessionID) { sessionID in
             TmuxPaneMapView(browser: browser, sessionID: sessionID, attach: attach)
         }
+        .tmuxActions(actions, attach: attach)
+        // Below the list, so that the rows stay where they are while tmux is asked.
+        .safeAreaInset(edge: .bottom) {
+            if actions.isActing {
+                ProgressView("Asking tmux…")
+                    .font(Typography.footnote)
+                    .padding(8)
+                    .frame(maxWidth: .infinity)
+                    .background(.bar)
+            }
+        }
+        .onChange(of: actions.isActing) { _, isActing in
+            if isActing { announce("Asking tmux…", priority: .low) }
+        }
+    }
+
+    /// Whether the browser lists, so that tmux can be asked.
+    private var canAct: Bool {
+        if case .listed = browser.state { !actions.isActing } else { false }
     }
 
     /// The sheet that asks `prompt` of the user, for the browser's own connection.
@@ -142,9 +172,12 @@ struct TmuxBrowserView: View {
         }
     }
 
-    /// A session's row: the session, whose tap attaches it, and Panes, which opens its pane map.
+    /// A session's row: the session, whose tap attaches it, Panes, which opens its pane map, and
+    /// Actions, a menu of what can be done to it, which the row's context menu repeats; Rename and
+    /// Kill are its swipe actions too.
     private func row(_ session: TmuxSnapshot.Session, at reference: Date) -> some View {
-        HStack(spacing: 8) {
+        let isShownInTab = isShownInTab(session)
+        return HStack(spacing: 8) {
             attachButton(session, at: reference)
             Button {
                 mappedSessionID = session.id
@@ -162,12 +195,80 @@ struct TmuxBrowserView: View {
             .accessibilityHint("Shows the panes of the session’s windows.")
             .accessibilityInputLabels(["Panes", "Panes of \(TmuxBrowserDisplay.shown(session.name))"])
             .accessibilityIdentifier("tmux-panes")
+            Menu {
+                sessionMenu(session, isShownInTab: isShownInTab, at: reference)
+            } label: {
+                Image(systemName: "ellipsis.circle")
+                    .font(Typography.rowTitle)
+                    .foregroundStyle(Palette.accentInk)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.borderless)
+            .disabled(!canAct)
+            .help("Actions")
+            .accessibilityLabel("Actions")
+            .accessibilityValue(TmuxBrowserDisplay.shown(session.name))
+            .accessibilityInputLabels(["Actions", "Actions of \(TmuxBrowserDisplay.shown(session.name))"])
+            .accessibilityIdentifier("tmux-session-actions")
+        }
+        // For a long press and a pointer; the Actions menu does the same without a gesture.
+        .contextMenu {
+            sessionMenu(session, isShownInTab: isShownInTab, at: reference)
+        }
+        .swipeActions(edge: .trailing) {
+            Button("Kill", systemImage: "xmark.octagon", role: .destructive) {
+                actions.confirmKill(session, isShownInTab: isShownInTab)
+            }
+            .disabled(!canAct)
+        }
+        .swipeActions(edge: .leading) {
+            Button("Rename", systemImage: "pencil") { actions.askRename(session) }
+                .tint(Palette.accentDeep)
+                .disabled(!canAct)
+        }
+    }
+
+    /// Whether a tab of this window shows `session`.
+    private func isShownInTab(_ session: TmuxSnapshot.Session) -> Bool {
+        TmuxChosenSession(name: session.name).map { tabs?.tabs.tab(of: browser.host.id, showing: $0) != nil } ?? false
+    }
+
+    /// What can be done to `session`: attach it, show its panes, make a window in it, rename it,
+    /// detach its clients, one or all, and kill it, which asks first.
+    @ViewBuilder private func sessionMenu(_ session: TmuxSnapshot.Session, isShownInTab: Bool, at reference: Date)
+        -> some View
+    {
+        if let chosen = TmuxChosenSession(name: session.name) {
+            Button("Attach", systemImage: "terminal") { attach(chosen) }
+        }
+        Button("Panes", systemImage: "rectangle.split.2x1") { mappedSessionID = session.id }
+        Divider()
+        Button("New Window…", systemImage: "macwindow.badge.plus") { actions.askNewWindow(in: session) }
+        Button("Rename…", systemImage: "pencil") { actions.askRename(session) }
+        if !session.clients.isEmpty {
+            Menu("Detach", systemImage: "eject") {
+                ForEach(session.clients) { client in
+                    Button {
+                        actions.confirmDetach(client, of: session, isShownInTab: isShownInTab, at: reference)
+                    } label: {
+                        Text(TmuxActionDisplay.client(client))
+                            .accessibilityLabel(TmuxActionDisplay.spokenClient(client))
+                    }
+                }
+                Divider()
+                Button("Detach All…") { actions.confirmDetachAll(session, isShownInTab: isShownInTab) }
+            }
+        }
+        Divider()
+        Button("Kill Session…", systemImage: "xmark.octagon", role: .destructive) {
+            actions.confirmKill(session, isShownInTab: isShownInTab)
         }
     }
 
     private func attachButton(_ session: TmuxSnapshot.Session, at reference: Date) -> some View {
         let chosen = TmuxChosenSession(name: session.name)
-        let isShownInTab = chosen.map { tabs?.tabs.tab(of: browser.host.id, showing: $0) != nil } ?? false
+        let isShownInTab = isShownInTab(session)
         return Button {
             if let chosen { attach(chosen) }
         } label: {
@@ -175,7 +276,8 @@ struct TmuxBrowserView: View {
                 session: session, reference: reference, isShownInTab: isShownInTab, canAttach: chosen != nil)
         }
         .buttonStyle(.plain)
-        .disabled(chosen == nil)
+        // Not disabled when it cannot attach, which would take its VoiceOver actions with it: its
+        // row and hint say so, and a tap does nothing.
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(TmuxBrowserDisplay.shown(session.name))
         .accessibilityValue(TmuxBrowserDisplay.spokenValue(session, isShownInTab: isShownInTab))
@@ -187,6 +289,24 @@ struct TmuxBrowserView: View {
             "Last activity", TmuxBrowserDisplay.ago(session.lastActivity, at: reference, style: .full)
         )
         .accessibilityCustomContent("Created", TmuxBrowserDisplay.ago(session.created, at: reference, style: .full))
+        // The row's other actions, in VoiceOver's Actions rotor.
+        .accessibilityActions {
+            if canAct {
+                Button("New Window") { actions.askNewWindow(in: session) }
+                Button("Rename") { actions.askRename(session) }
+                ForEach(session.clients) { client in
+                    Button("Detach \(TmuxBrowserDisplay.shown(client.name))") {
+                        actions.confirmDetach(client, of: session, isShownInTab: isShownInTab, at: reference)
+                    }
+                }
+                if !session.clients.isEmpty {
+                    Button("Detach All Clients") {
+                        actions.confirmDetachAll(session, isShownInTab: isShownInTab)
+                    }
+                }
+                Button("Kill Session") { actions.confirmKill(session, isShownInTab: isShownInTab) }
+            }
+        }
         // Default tmux names are numbers, which Voice Control takes as its own: "Session 0" works too.
         .accessibilityInputLabels([
             TmuxBrowserDisplay.shown(session.name), "Session \(TmuxBrowserDisplay.shown(session.name))",

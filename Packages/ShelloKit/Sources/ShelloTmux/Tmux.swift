@@ -55,8 +55,8 @@ public enum Tmux {
     /// a pane that closed or moved to another window fails it, and tmux skips the rest of the command,
     /// and selects nothing else. tmux unzooms a zoomed window when another of its panes is selected.
     public static func selectCommand(_ target: TmuxPaneTarget) -> String {
-        "tmux select-pane -t \(shellQuoted("\(target.session):\(target.window).\(target.pane)"))"
-            + " ';' select-window -t \(shellQuoted("\(target.session):\(target.window)"))"
+        "tmux select-pane -t \(shellQuoted(target.argument))"
+            + " ';' select-window -t \(shellQuoted(target.windowTarget.argument))"
     }
 
     /// Selects `target`'s window and pane on the server, on a hidden channel (`selectCommand(_:)`).
@@ -67,16 +67,10 @@ public enum Tmux {
     public static func select(_ target: TmuxPaneTarget, on channels: some HiddenChannels) async throws
         -> TmuxSelection
     {
-        let result = try await channels.run(selectCommand(target))
-        guard result.exitStatus == 0 else {
-            let message = String(decoding: result.errorOutput, as: UTF8.self)
-            let goneMessages = ["can't find pane", "can't find window", "can't find session"]
-            if isNoServer(result) || (result.exitStatus == 1 && goneMessages.contains { message.contains($0) }) {
-                return .gone
-            }
-            throw TmuxError.commandFailed(exitStatus: result.exitStatus, TmuxCheck.detail(of: result))
+        return switch try await perform(.selectPane(target), on: channels) {
+        case .gone: .gone
+        default: .selected
         }
-        return .selected
     }
 
     /// Checks tmux on the server on a hidden channel: `tmux -V`, with the `PATH` the server gives a
@@ -239,7 +233,7 @@ public enum Tmux {
     /// Whether tmux failed because no tmux server runs: tmux 3.x says "no server running on
     /// /tmp/tmux-1000/default", or "error connecting to" it when its socket is not there, older
     /// versions that they failed to connect.
-    private static func isNoServer(_ result: SSHCommandResult) -> Bool {
+    static func isNoServer(_ result: SSHCommandResult) -> Bool {
         let message = String(decoding: result.errorOutput, as: UTF8.self)
         let noServerMessages = ["no server running", "error connecting to", "failed to connect to server"]
         return result.exitStatus == 1 && noServerMessages.contains { message.contains($0) }
@@ -276,15 +270,21 @@ public struct TmuxPaneTarget: Hashable, Sendable {
 
     /// The target, or nil unless each identifier is its marker and digits, as tmux lists them.
     public init?(session: String, window: String, pane: String) {
-        func isIdentifier(_ text: String, _ marker: Character) -> Bool {
-            text.first == marker && text.count > 1 && text.count <= 19
-                && text.dropFirst().allSatisfy { $0.isASCII && $0.isNumber }
-        }
-        guard isIdentifier(session, "$"), isIdentifier(window, "@"), isIdentifier(pane, "%") else { return nil }
+        guard TmuxIdentifier.isValid(session, marker: "$"), TmuxIdentifier.isValid(window, marker: "@"),
+            TmuxIdentifier.isValid(pane, marker: "%")
+        else { return nil }
         self.session = session
         self.window = window
         self.pane = pane
     }
+
+    /// The pane's window, as a target.
+    public var windowTarget: TmuxWindowTarget {
+        TmuxWindowTarget(checkedSession: session, window: window)
+    }
+
+    /// The target as tmux reads it: `$1:@2.%3`.
+    var argument: String { "\(session):\(window).\(pane)" }
 }
 
 /// What `Tmux.select(_:on:)` did.

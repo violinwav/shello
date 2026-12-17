@@ -12,6 +12,11 @@ import SwiftUI
 /// the session as the browser's rows do: in a new tab, or the tab that shows it already. A pane gone
 /// by then gets a message, and nothing else is selected.
 ///
+/// The tmux actions (README section 8) on its windows and panes are in each window tab's and pane's
+/// context menu and VoiceOver actions, and in the toolbar at the bottom, for the window shown and
+/// the pane chosen there, tmux's active one until another is chosen: select without attaching,
+/// split right or down, new window, rename and kill, which asks first (`TmuxActions`).
+///
 /// It lists with the browser, every few seconds while it shows and Shello is in front. VoiceOver
 /// reads each pane as one element, in tmux's order, with the tap as its action. At the accessibility
 /// text sizes the panes are a list, which stays readable where the drawing would not.
@@ -21,6 +26,7 @@ struct TmuxPaneMapView: View {
     let sessionID: String
     /// Attaches the chosen session, once the caller has put the browser away.
     let attach: (TmuxChosenSession) -> Void
+    @Environment(TerminalTabsModel.self) private var tabs: TerminalTabsModel?
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     /// The window whose panes the map shows: tmux's current window until the user picks another.
@@ -32,6 +38,18 @@ struct TmuxPaneMapView: View {
     /// The width the map has, once known: the panes are listed where some would be drawn smaller
     /// than a tap target.
     @State private var width: CGFloat?
+    /// The pane the toolbar's actions act on: tmux's active pane of the shown window until the user
+    /// chooses another.
+    @State private var pickedPaneID: String?
+    /// The actions on the windows and panes.
+    @State private var actions: TmuxActions
+
+    init(browser: TmuxBrowser, sessionID: String, attach: @escaping (TmuxChosenSession) -> Void) {
+        self.browser = browser
+        self.sessionID = sessionID
+        self.attach = attach
+        _actions = State(initialValue: TmuxActions(browser: browser))
+    }
 
     private struct Problem: Identifiable {
         let title: String
@@ -54,6 +72,16 @@ struct TmuxPaneMapView: View {
                     }
                     .keyboardShortcut("r")
                 }
+                ToolbarItemGroup(placement: .bottomBar) {
+                    if let session, let window = shownWindow(of: session) {
+                        actionBar(window, of: session)
+                    }
+                }
+            }
+            .tmuxActions(actions, attach: attach) { made in
+                // A new window, or a split's new pane: tmux makes it current, and the map shows it.
+                pickedWindowID = made.window
+                pickedPaneID = nil
             }
             // Lists with the browser while the map shows and Shello is in front, as the browser does.
             .task(id: scenePhase != .background) {
@@ -108,9 +136,13 @@ struct TmuxPaneMapView: View {
                     if isSelecting {
                         ProgressView("Selecting the pane…")
                             .font(Typography.footnote)
+                    } else if actions.isActing {
+                        ProgressView("Asking tmux…")
+                            .font(Typography.footnote)
                     }
                     FooterText(
-                        "Tap a pane to select it in tmux and attach the session. The map shows where the panes are, "
+                        "Tap a pane to select it in tmux and attach the session. Touch and hold a pane or a window, "
+                            + "or use the toolbar, to split, rename or kill it. The map shows where the panes are, "
                             + "not their text.")
                 }
                 .padding()
@@ -154,6 +186,16 @@ struct TmuxPaneMapView: View {
                         : ["Window \(window.index)", TmuxBrowserDisplay.shown(window.name)]
                 )
                 .accessibilityIdentifier("tmux-window-tab")
+                .contextMenu { windowMenu(window, of: session) }
+                .accessibilityActions {
+                    if canAct {
+                        Button("Select Window") { actions.select(window, of: session) }
+                        Button("Rename Window") { actions.askRename(window, of: session) }
+                        Button("Kill Window") {
+                            actions.confirmKill(window, of: session, isShownInTab: isShownInTab(session))
+                        }
+                    }
+                }
             }
         }
         .accessibilityElement(children: .contain)
@@ -178,7 +220,9 @@ struct TmuxPaneMapView: View {
             VStack(alignment: .leading, spacing: 8) {
                 ForEach(Array(shown.enumerated()), id: \.element.id) { offset, pane in
                     paneButton(pane, of: window, in: session) {
-                        TmuxPaneRow(pane: pane, place: place(of: pane, in: window))
+                        TmuxPaneRow(
+                            pane: pane, place: place(of: pane, in: window),
+                            isPicked: pane.id == pickedPane(of: window)?.id)
                     }
                     .accessibilitySortPriority(Double(shown.count - offset))
                 }
@@ -189,7 +233,7 @@ struct TmuxPaneMapView: View {
             TmuxPaneMapLayout(columns: layout.columns, rows: layout.rows) {
                 ForEach(Array(shown.enumerated()), id: \.element.id) { offset, pane in
                     paneButton(pane, of: window, in: session) {
-                        TmuxPaneTile(pane: pane)
+                        TmuxPaneTile(pane: pane, isPicked: pane.id == pickedPane(of: window)?.id)
                     }
                     // tmux's order, whatever the places.
                     .accessibilitySortPriority(Double(shown.count - offset))
@@ -237,7 +281,9 @@ struct TmuxPaneMapView: View {
             label()
         }
         .buttonStyle(.plain)
-        .disabled(isSelecting || chosen == nil)
+        // Not disabled when it cannot attach, which would take its VoiceOver actions with it: its
+        // hint says so, and `select` does nothing then.
+        .disabled(isSelecting || actions.isActing)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(TmuxPaneMapDisplay.spokenPane(pane, in: window))
         .accessibilityAddTraits(.isButton)
@@ -246,7 +292,139 @@ struct TmuxPaneMapView: View {
                 ? "Can’t be attached: tmux listed its session without a name." : "Selects it and attaches the session."
         )
         .accessibilityInputLabels(["Pane \(pane.index)", TmuxPaneMapDisplay.command(pane)])
+        // In words, not as selected: tmux's active pane is another thing.
+        .accessibilityValue(pane.id == pickedPane(of: window)?.id ? "Toolbar acts on it" : "")
         .accessibilityIdentifier("tmux-pane")
+        .contextMenu { paneMenu(pane, of: window, in: session) }
+        .accessibilityActions {
+            if canAct {
+                Button("Select Pane Without Attaching") { actions.select(pane, of: window, in: session) }
+                Button("Split Right") { split(pane, of: window, in: session, .right) }
+                Button("Split Down") { split(pane, of: window, in: session, .down) }
+                Button("Kill Pane") {
+                    actions.confirmKill(pane, of: window, in: session, isShownInTab: isShownInTab(session))
+                }
+            }
+        }
+    }
+
+    // MARK: - Actions
+
+    /// Whether tmux can be asked: the browser lists, and nothing else is being asked.
+    private var canAct: Bool {
+        if case .listed = browser.state { !actions.isActing && !isSelecting } else { false }
+    }
+
+    /// Whether a tab of this window shows `session`.
+    private func isShownInTab(_ session: TmuxSnapshot.Session) -> Bool {
+        TmuxChosenSession(name: session.name).map { tabs?.tabs.tab(of: browser.host.id, showing: $0) != nil } ?? false
+    }
+
+    /// The pane the toolbar acts on: the one chosen, while the window shows it, or else tmux's active
+    /// one.
+    private func pickedPane(of window: TmuxSnapshot.Window) -> TmuxSnapshot.Pane? {
+        let shown = window.shownPanes
+        return shown.first { $0.id == pickedPaneID } ?? shown.first(where: \.isActive) ?? shown.first
+    }
+
+    private func split(
+        _ pane: TmuxSnapshot.Pane, of window: TmuxSnapshot.Window, in session: TmuxSnapshot.Session, _ split: TmuxSplit
+    ) {
+        actions.split(pane, of: window, in: session, split) { outcome in
+            // tmux makes the new pane active: the toolbar acts on it next.
+            if case .pane = outcome { pickedPaneID = nil }
+        }
+    }
+
+    /// The toolbar at the bottom: the pane chosen, with its actions and a picker to choose another;
+    /// the splits of that pane; and the shown window's actions.
+    @ViewBuilder private func actionBar(_ window: TmuxSnapshot.Window, of session: TmuxSnapshot.Session) -> some View {
+        let pane = pickedPane(of: window)
+        Menu {
+            Picker(
+                "Pane for Actions",
+                selection: Binding(get: { pickedPane(of: window)?.id }, set: { pickedPaneID = $0 })
+            ) {
+                ForEach(window.shownPanes) { shown in
+                    Text("Pane \(shown.index) · \(TmuxPaneMapDisplay.command(shown))").tag(Optional(shown.id))
+                }
+            }
+            if let pane {
+                paneMenu(pane, of: window, in: session)
+            }
+        } label: {
+            Label(pane.map { "Pane \($0.index)" } ?? "Pane", systemImage: "square.dashed")
+        }
+        .disabled(!canAct || pane == nil)
+        // Named apart from the panes, whose names Voice Control would otherwise take for this menu.
+        .accessibilityLabel("Pane Actions")
+        .accessibilityValue(pane.map { "Pane \($0.index), \(TmuxPaneMapDisplay.command($0))" } ?? "")
+        .accessibilityInputLabels(["Pane Actions", "Pane Menu"])
+        .accessibilityHint("Chooses the pane the toolbar acts on, and acts on it.")
+        .accessibilityIdentifier("tmux-pane-actions")
+        Spacer()
+        Button("Split Right", systemImage: "rectangle.split.2x1") {
+            if let pane { split(pane, of: window, in: session, .right) }
+        }
+        .disabled(!canAct || pane == nil)
+        .accessibilityValue(pane.map { "Pane \($0.index)" } ?? "")
+        .keyboardShortcut("d")
+        .accessibilityIdentifier("tmux-split-right")
+        Button("Split Down", systemImage: "rectangle.split.1x2") {
+            if let pane { split(pane, of: window, in: session, .down) }
+        }
+        .disabled(!canAct || pane == nil)
+        .accessibilityValue(pane.map { "Pane \($0.index)" } ?? "")
+        .keyboardShortcut("d", modifiers: [.command, .shift])
+        .accessibilityIdentifier("tmux-split-down")
+        Spacer()
+        Menu {
+            windowMenu(window, of: session)
+        } label: {
+            Label("Window \(window.index)", systemImage: "macwindow")
+        }
+        .disabled(!canAct)
+        .accessibilityLabel("Window Actions")
+        .accessibilityValue("Window \(window.index)")
+        .accessibilityInputLabels(["Window Actions", "Window Menu"])
+        .accessibilityIdentifier("tmux-window-actions")
+    }
+
+    /// What can be done to `pane`: select it without attaching, attach it, split it, and kill it,
+    /// which asks first.
+    @ViewBuilder private func paneMenu(
+        _ pane: TmuxSnapshot.Pane, of window: TmuxSnapshot.Window, in session: TmuxSnapshot.Session
+    ) -> some View {
+        Section("Pane \(pane.index)") {
+            Button("Select Without Attaching", systemImage: "checkmark.circle") {
+                actions.select(pane, of: window, in: session)
+            }
+            Button("Select and Attach", systemImage: "terminal") {
+                Task { await select(pane, of: window, in: session) }
+            }
+            Button("Split Right", systemImage: "rectangle.split.2x1") { split(pane, of: window, in: session, .right) }
+            Button("Split Down", systemImage: "rectangle.split.1x2") { split(pane, of: window, in: session, .down) }
+            Button("Kill Pane…", systemImage: "xmark.octagon", role: .destructive) {
+                actions.confirmKill(pane, of: window, in: session, isShownInTab: isShownInTab(session))
+            }
+        }
+    }
+
+    /// What can be done to `window`: select it without attaching, make another, rename it, and kill
+    /// it, which asks first.
+    @ViewBuilder private func windowMenu(_ window: TmuxSnapshot.Window, of session: TmuxSnapshot.Session)
+        -> some View
+    {
+        Section("Window \(window.index)") {
+            Button("Select Without Attaching", systemImage: "checkmark.circle") {
+                actions.select(window, of: session)
+            }
+            Button("New Window…", systemImage: "macwindow.badge.plus") { actions.askNewWindow(in: session) }
+            Button("Rename Window…", systemImage: "pencil") { actions.askRename(window, of: session) }
+            Button("Kill Window…", systemImage: "xmark.octagon", role: .destructive) {
+                actions.confirmKill(window, of: session, isShownInTab: isShownInTab(session))
+            }
+        }
     }
 
     /// Selects `pane` on the server, then attaches the session; says why if it could not.
@@ -307,6 +485,8 @@ private struct TmuxWindowTab: View {
 /// border.
 private struct TmuxPaneTile: View {
     let pane: TmuxSnapshot.Pane
+    /// Whether the toolbar acts on the pane: a dashed outline inside its border.
+    let isPicked: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
@@ -334,6 +514,13 @@ private struct TmuxPaneTile: View {
                 .strokeBorder(
                     pane.isActive ? Palette.accentInk : Palette.statusOffline, lineWidth: pane.isActive ? 3 : 1)
         }
+        .overlay {
+            if isPicked {
+                RoundedRectangle(cornerRadius: 4)
+                    .strokeBorder(Palette.textPrimary, style: StrokeStyle(lineWidth: 2, dash: [5, 3]))
+                    .padding(5)
+            }
+        }
         .contentShape(.rect)
         .clipped()
     }
@@ -343,6 +530,8 @@ private struct TmuxPaneTile: View {
 private struct TmuxPaneRow: View {
     let pane: TmuxSnapshot.Pane
     let place: String?
+    /// Whether the toolbar acts on the pane: a dashed outline inside its border.
+    let isPicked: Bool
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -374,6 +563,13 @@ private struct TmuxPaneRow: View {
             RoundedRectangle(cornerRadius: 8)
                 .strokeBorder(
                     pane.isActive ? Palette.accentInk : Palette.statusOffline, lineWidth: pane.isActive ? 3 : 1)
+        }
+        .overlay {
+            if isPicked {
+                RoundedRectangle(cornerRadius: 6)
+                    .strokeBorder(Palette.textPrimary, style: StrokeStyle(lineWidth: 2, dash: [5, 3]))
+                    .padding(5)
+            }
         }
         .contentShape(.rect)
     }

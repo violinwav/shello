@@ -70,8 +70,9 @@ public final class TerminalTab<Terminal: TabTerminal>: Identifiable {
     public private(set) var timeToPrompt: Duration?
     /// The tmux session the tab attaches as its own, chosen in the tmux browser (README section 8),
     /// instead of its host's: on every connection, whether the host has auto-attach on or not. Nil
-    /// for a tab that attaches its host's tmux session, if any.
-    public let tmuxSession: TmuxChosenSession?
+    /// for a tab that attaches its host's tmux session, if any. It changes when the session is renamed
+    /// in the tmux browser, so that the tab keeps it.
+    public internal(set) var tmuxSession: TmuxChosenSession?
     /// What the last connection did about the tab's tmux session, when the host has auto-attach on
     /// or the tab has a session of its own (README section 8): attached it, or ran a plain shell, and
     /// why. Nil otherwise.

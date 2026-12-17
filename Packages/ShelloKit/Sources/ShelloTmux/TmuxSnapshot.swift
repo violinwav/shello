@@ -360,6 +360,52 @@ extension TmuxSnapshot {
     }
 }
 
+extension TmuxSnapshot {
+    /// What `new-window -P -F`, `split-window -P -F` and `display-message -p` print for a pane, as
+    /// the tmux actions read it: `N`, the identifiers of its session, window and pane, and its
+    /// window's name, as tmux lists it, last, after tabs.
+    public static let paneCreatedFormat = "N\t#{session_id}\t#{window_id}\t#{pane_id}\t#{window_name}"
+
+    /// A pane, by the identifiers of its session, window and pane, and its window's name as tmux
+    /// lists it, as `paneCreatedFormat` prints them: a window or pane a tmux action made, or the
+    /// window it renamed.
+    public struct PrintedPane: Hashable, Sendable {
+        /// The session's identifier, such as `$1`.
+        public let session: String
+        /// The window's identifier, such as `@2`.
+        public let window: String
+        /// The pane's identifier, such as `%3`.
+        public let pane: String
+        /// The window's name as tmux lists it, escaped as `list-windows` lists it; it may be empty.
+        public let windowName: String
+
+        public init(session: String, window: String, pane: String, windowName: String) {
+            self.session = session
+            self.window = window
+            self.pane = pane
+            self.windowName = windowName
+        }
+    }
+
+    /// The pane in what tmux printed in `paneCreatedFormat`, or nil if it printed none. A line in
+    /// no such format, such as one the server's shell printed as it started, is left out; the first
+    /// pane found counts.
+    public static func printedPane(in output: some Collection<UInt8>) -> PrintedPane? {
+        for rawLine in Array(output).split(separator: UInt8(ascii: "\n")) {
+            let line = rawLine.last == UInt8(ascii: "\r") ? rawLine.dropLast() : rawLine
+            let fields = TmuxFields.split(line, into: 5)
+            guard fields.count == 5, Array(fields[0]) == [UInt8(ascii: "N")],
+                let session = TmuxFields.identifier(fields[1], marker: "$"),
+                let window = TmuxFields.identifier(fields[2], marker: "@"),
+                let pane = TmuxFields.identifier(fields[3], marker: "%")
+            else { continue }
+            return PrintedPane(
+                session: session, window: window, pane: pane, windowName: String(decoding: fields[4], as: UTF8.self))
+        }
+        return nil
+    }
+}
+
 /// The fields of a line that tmux printed in one of Shello's formats.
 enum TmuxFields {
     /// The fields of `line`, separated by tabs: at most `count`, the last one with the rest of the

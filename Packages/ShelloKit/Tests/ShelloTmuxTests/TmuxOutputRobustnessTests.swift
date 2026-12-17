@@ -14,7 +14,7 @@ struct TmuxOutputRobustnessTests {
         TmuxSnapshotTests.tmux38, TmuxPaneMapTests.tmux34, TmuxPaneMapTests.tmux38,
         TmuxSnapshotTests.tmux37c + TmuxPaneMapTests.panes("nvim"), "S\t$7\tit's #(id)\n",
         #"a\\b \033 \\$HOME #(x) z\303\274rich"#,
-        #"it's "q"; $(id) #{session_id} a\\b z\303\274rich"#, "main",
+        #"it's "q"; $(id) #{session_id} a\\b z\303\274rich"#, "main", "N\t$1\t@2\t%3\tw #{x} $(id);\n", "w x;",
     ].map { Array($0.utf8) }
 
     @Test func randomBytesNeverTrap() {
@@ -22,7 +22,7 @@ struct TmuxOutputRobustnessTests {
         for _ in 0..<20_000 {
             let count = Int.random(in: 0...96, using: &random)
             let alphabet: [UInt8] =
-                Array("tmux $@%0123456789.-abcSWCP#\\\t\n\r".utf8) + [0x00, 0x1B, 0xC3, 0xBC, 0xCC, 0x81, 0xFF]
+                Array("tmux $@%0123456789.-abcSWCPN#;\\\t\n\r".utf8) + [0x00, 0x1B, 0xC3, 0xBC, 0xCC, 0x81, 0xFF]
             // Bytes from all over, or from the characters the parsers look for.
             let bytes =
                 Bool.random(using: &random)
@@ -91,6 +91,12 @@ struct TmuxOutputRobustnessTests {
         if let started = TmuxSnapshot.startedSession(in: bytes) {
             #expect(started.id.hasPrefix("$") && started.id.count > 1 && !started.name.isEmpty)
         }
+        if let printed = TmuxSnapshot.printedPane(in: bytes) {
+            #expect(printed.session.hasPrefix("$") && printed.session.count > 1)
+            #expect(printed.window.hasPrefix("@") && printed.window.count > 1)
+            #expect(printed.pane.hasPrefix("%") && printed.pane.count > 1)
+            #expect(!printed.windowName.contains("\n"))
+        }
         checkName(String(decoding: bytes, as: UTF8.self))
         return (version, sessions.count)
     }
@@ -134,11 +140,17 @@ struct TmuxOutputRobustnessTests {
         return snapshot
     }
 
-    /// A name that goes back to tmux has no control character, and each `#` in it doubled.
+    /// A name that goes back to tmux has no control character, each `#` in it doubled, and a `;` at
+    /// its end after a backslash, which tmux drops: it reads back as the name, as tmux reads it.
     private static func checkName(_ listed: String) {
         guard let argument = TmuxName.argument(forListed: listed) else { return }
         #expect(!argument.unicodeScalars.contains(where: TmuxName.isControl))
         var scalars = Array(argument.unicodeScalars)[...]
+        if scalars.last == ";" {
+            // tmux ends a command at an argument that ends in `;`, unless a backslash comes before it.
+            #expect(scalars.dropLast().last == "\\")
+            scalars.remove(at: scalars.index(before: scalars.index(before: scalars.endIndex)))
+        }
         var name: [Unicode.Scalar] = []
         while let scalar = scalars.popFirst() {
             if scalar == "#" { #expect(scalars.popFirst() == "#") }

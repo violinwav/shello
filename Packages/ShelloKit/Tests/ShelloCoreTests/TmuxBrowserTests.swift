@@ -466,6 +466,64 @@ struct TmuxBrowserTests {
         #expect(server.connections.isEmpty)
     }
 
+    // MARK: - Actions
+
+    /// An action runs on the connection the browser lists over, as one tmux command by identifiers,
+    /// then the browser lists again.
+    @Test func actionRunsOnTheTabsConnectionAndListsAgain() async throws {
+        let host = TabTest.host()
+        let tab = try await activeTab(host)
+        let browser = tabs.tmuxBrowser(for: host)
+        let run = Task { await browser.run() }
+        await waitUntil { browser.listed != nil }
+        let connection = try #require(server.connections.first)
+        let listings = connection.commands.count(where: { $0 == Tmux.snapshotCommand })
+        let window = try #require(TmuxWindowTarget(session: "$0", window: "@1"))
+
+        #expect(await browser.perform(.killWindow(window)) == .done(.done))
+
+        #expect(connection.commands.contains("tmux kill-window -t '$0:@1'"))
+        #expect(connection.commands.count(where: { $0 == Tmux.snapshotCommand }) > listings)
+        #expect(server.connections.count == 1)
+        run.cancel()
+        await run.value
+        await tabs.close(tab).value
+    }
+
+    @Test func actionOnceTheBrowserStoppedDoesNothing() async throws {
+        let browser = tabs.tmuxBrowser(for: TabTest.host())
+        let session = try #require(TmuxSessionTarget(session: "$0"))
+
+        #expect(await browser.perform(.killSession(session)) == .failed("The tmux browser isn’t listing."))
+        #expect(server.connections.isEmpty)
+    }
+
+    /// A session renamed in the browser stays the session of the tabs that show it: the tab its
+    /// host's auto-attach attached, and the tab attached from the browser, which reattach it under
+    /// its new name and remember it so.
+    @Test func tabsThatShowARenamedSessionKeepIt() async throws {
+        var host = TabTest.host()
+        host.tmuxAutoAttach = true
+        host.tmuxSessionName = "main"
+        let autoAttached = try await promptedTab { tabs.open(host) }
+        let browser = tabs.tmuxBrowser(for: host)
+        let run = Task { await browser.run() }
+        await waitUntil { browser.listed != nil }
+        let connection = try #require(server.connections.first)
+        connection.answer("tmux -u rename-session", with: "S\t$0\tmy work\n")
+        let session = try #require(TmuxSessionTarget(session: "$0"))
+
+        #expect(await browser.perform(.renameSession(session, to: "my work")) == .done(.renamed("my work")))
+
+        let renamed = try #require(TmuxChosenSession(name: "my work"))
+        #expect(autoAttached.tmuxSession == renamed)
+        #expect(tabs.remembered.tmuxSessions == [renamed])
+        #expect(tabs.tab(of: host.id, showing: renamed) === autoAttached)
+        run.cancel()
+        await run.value
+        await tabs.close(autoAttached).value
+    }
+
     private func activeTab(_ host: Host) async throws -> TerminalTab<FakeTerminal> {
         let tab = tabs.open(host)
         await waitUntil { tab.state == .active }

@@ -57,6 +57,7 @@ jobs:
               -skip-testing:ShelloUITests/PortForwardTests
               -skip-testing:ShelloUITests/TmuxBrowserTests
               -skip-testing:ShelloUITests/TmuxPaneMapTests
+              -skip-testing:ShelloUITests/TmuxActionsTests
           - suite: ui-files
             tests: >-
               -only-testing:ShelloUITests/ExportImportTests
@@ -68,6 +69,7 @@ jobs:
               -only-testing:ShelloUITests/TerminalTests
               -only-testing:ShelloUITests/TmuxBrowserTests
               -only-testing:ShelloUITests/TmuxPaneMapTests
+              -only-testing:ShelloUITests/TmuxActionsTests
           - suite: ui-connect
             tests: >-
               -only-testing:ShelloUITests/ConnectionTests
@@ -140,8 +142,9 @@ jobs:
               DidShowContinuousPathIntroduction -bool true
           done
 
-      # tmux for the tmux integration tests (TmuxIntegrationTests, TmuxBrowserIntegrationTests), for
-      # RestoreTests, which see restored tabs reattach their tmux session, and for TmuxBrowserTests:
+      # tmux for the tmux integration tests (TmuxIntegrationTests, TmuxBrowserIntegrationTests,
+      # TmuxActionIntegrationTests), for RestoreTests, which see restored tabs reattach their tmux
+      # session, and for the tmux UI tests (TmuxBrowserTests, TmuxPaneMapTests, TmuxActionsTests):
       # the runner image has none. local-sshd.sh puts it on the PATH of the test servers on ports 2222
       # and 2227 only. Homebrew cannot pin a formula's version, so the
       # step prints the one it installed.

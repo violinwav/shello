@@ -59,20 +59,34 @@ public enum TmuxName {
     }
 
     /// The text that `new-session -s` and `rename-session` take for the name `listed` stands for,
-    /// so that tmux names a session exactly that: unescaped, each `#` written twice, as tmux reads
-    /// the text as a format. Nil when the name cannot be passed on safely: an escape `vis(3)` would
-    /// not write, text that is not UTF-8, or a control character, such as a line break, which some
-    /// shells do not take between quotes.
+    /// so that tmux names a session exactly that: unescaped, then as `argument(for:)` writes it. Nil
+    /// when the name cannot be passed on safely: an escape `vis(3)` would not write, text that is not
+    /// UTF-8, or a control character, such as a line break, which some shells do not take between
+    /// quotes.
     public static func argument(forListed listed: String) -> String? {
-        guard let bytes = unescaped(listed), let name = String(validating: bytes, as: UTF8.self),
-            !name.unicodeScalars.contains(where: isControl)
-        else { return nil }
+        guard let bytes = unescaped(listed), let name = String(validating: bytes, as: UTF8.self) else { return nil }
+        return argument(for: name)
+    }
+
+    /// The text that tmux takes as one argument for the name `name`, as the user typed it or a listed
+    /// name stands for, so that tmux names a session or a window exactly that: each `#` written twice,
+    /// as tmux reads the text as a format, and a `;` at its end written `\;`. tmux ends a command at
+    /// an argument that ends in `;`, and keeps the rest of it, unless a backslash comes before the
+    /// `;`, which it then drops: `x;` would name a window `x` and start another command. Nil for an
+    /// empty name, and for one with a control character, such as a line break, which some shells do
+    /// not take between quotes, and which tmux 3.7 refuses in a session's name.
+    public static func argument(for name: String) -> String? {
+        guard !name.isEmpty, !name.unicodeScalars.contains(where: isControl) else { return nil }
         var argument = ""
         for scalar in name.unicodeScalars {
             // By Unicode scalar, as tmux reads bytes: a `#` that a combining mark follows is one
             // character of Swift's.
             if scalar == "#" { argument.unicodeScalars.append("#") }
             argument.unicodeScalars.append(scalar)
+        }
+        if argument.unicodeScalars.last == ";" {
+            let last = argument.unicodeScalars.index(before: argument.unicodeScalars.endIndex)
+            argument.unicodeScalars.insert("\\", at: last)
         }
         return argument
     }

@@ -131,12 +131,29 @@ public final class TerminalTabs<Terminal: TabTerminal> {
     /// this window that is connected to the host, the selected one first, or else over a connection
     /// of its own, made as the tabs make theirs.
     public func tmuxBrowser(for host: Host) -> TmuxBrowser {
-        TmuxBrowser(host: host, services: services) { [weak self] in
+        let browser = TmuxBrowser(host: host, services: services) { [weak self] in
             guard let self else { return nil }
             let connected = tabs.filter { $0.host.id == host.id && $0.hiddenChannels != nil }
             let tab = connected.first { $0.id == self.selectedTabID } ?? connected.first
             return tab?.hiddenChannels
         }
+        browser.onSessionRenamed = { [weak self] old, new in
+            self?.sessionRenamed(old, to: new, of: host.id)
+        }
+        return browser
+    }
+
+    /// The tmux session `old` of the host `hostID` is now named `new`, as the tmux browser renamed
+    /// it: the tabs of this window that show it (`tab(of:showing:)`) keep it as their own under its
+    /// new name, so that they reattach it, not a new session under the old name, on their next
+    /// connection and after Restore.
+    func sessionRenamed(_ old: TmuxChosenSession, to new: TmuxChosenSession, of hostID: Host.ID) {
+        var renamed = false
+        while let tab = tab(of: hostID, showing: old) {
+            tab.tmuxSession = new
+            renamed = true
+        }
+        if renamed { rememberedTabsMayHaveChanged() }
     }
 
     private func insertAndStart(_ tab: TerminalTab<Terminal>) -> TerminalTab<Terminal> {

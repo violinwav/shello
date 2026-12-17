@@ -44,4 +44,20 @@ struct TmuxNameTests {
         #expect(TmuxName.unescaped(listed) != nil)
         #expect(TmuxName.argument(forListed: listed) == nil)
     }
+
+    /// tmux ends a command at an argument that ends in `;`, and keeps a `;` that a backslash comes
+    /// before, dropping the backslash: a name ending in `;` goes with a backslash before it, which
+    /// the test servers' tmux 3.4 and 3.7c read back as the name (TmuxActionIntegrationTests).
+    @Test(arguments: [
+        ("x;", #"x\;"#), (";", #"\;"#), (#"a\;"#, #"a\\;"#), ("x;y", "x;y"), ("#;", #"##\;"#),
+        ("x;;", #"x;\;"#),
+    ])
+    func semicolonAtTheEndKeepsTheCommandWhole(_ name: String, argument: String) {
+        #expect(TmuxName.argument(for: name) == argument)
+    }
+
+    @Test func emptyNameIsNoArgument() {
+        #expect(TmuxName.argument(for: "") == nil)
+        #expect(TmuxName.argument(forListed: "") == nil)
+    }
 }
