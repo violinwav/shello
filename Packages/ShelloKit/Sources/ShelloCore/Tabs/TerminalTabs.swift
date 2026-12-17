@@ -2,6 +2,7 @@ import Foundation
 import Observation
 import ShelloModel
 import ShelloStorage
+import ShelloTmux
 
 /// The tabs of a window (README section 4): several at once, several per host, one of them
 /// selected, which is the one on screen while the terminal screen shows.
@@ -60,9 +61,12 @@ public final class TerminalTabs<Terminal: TabTerminal> {
     }
 
     /// What Restore would recreate of the tabs, were Shello terminated now (GLOSSARY: Restore): the
-    /// host of each tab, in the tabs' order, and the selected tab.
+    /// host of each tab, in the tabs' order, the tmux session each one attached from the tmux browser,
+    /// and the selected tab.
     public var remembered: RememberedTabs {
-        RememberedTabs(hostIDs: tabs.map(\.host.id), selectedIndex: tabs.firstIndex { $0.id == selectedTabID })
+        RememberedTabs(
+            hostIDs: tabs.map(\.host.id), tmuxSessions: tabs.map(\.tmuxSession),
+            selectedIndex: tabs.firstIndex { $0.id == selectedTabID })
     }
 
     /// Called with `remembered` each time it changes, once the change is done: as a tab opens,
@@ -96,7 +100,46 @@ public final class TerminalTabs<Terminal: TabTerminal> {
     /// 4). A host can have several tabs.
     @discardableResult
     public func open(_ host: Host) -> TerminalTab<Terminal> {
-        let tab = makeTab(for: host, isRestored: false)
+        insertAndStart(makeTab(for: host, tmuxSession: nil, isRestored: false))
+    }
+
+    /// Shows the tmux session `session` of `host` (README section 8), as Attach in the tmux browser
+    /// does: selects the tab of this window that has it as its own, if one does, or else opens a new
+    /// tab for `host` that attaches it, on this connection and every later one, as `open(_:)` opens
+    /// one.
+    @discardableResult
+    public func open(_ host: Host, tmuxSession session: TmuxChosenSession) -> TerminalTab<Terminal> {
+        if let tab = tab(of: host.id, showing: session) {
+            select(tab)
+            return tab
+        }
+        return insertAndStart(makeTab(for: host, tmuxSession: session, isRestored: false))
+    }
+
+    /// The tab of this window that shows the tmux session `session` of the host `hostID`: one that
+    /// has it as its own, or else one that attached it as its host's session, with auto-attach.
+    public func tab(of hostID: Host.ID, showing session: TmuxChosenSession) -> TerminalTab<Terminal>? {
+        let ofHost = tabs.filter { $0.host.id == hostID && $0.state != .closed }
+        return ofHost.first { $0.tmuxSession == session }
+            ?? ofHost.first { tab in
+                guard tab.tmuxSession == nil, case .attaching(let attach, _)? = tab.tmux else { return false }
+                return attach.sessionName == session.name
+            }
+    }
+
+    /// The tmux browser of `host` (README section 8), which lists over a hidden channel of a tab of
+    /// this window that is connected to the host, the selected one first, or else over a connection
+    /// of its own, made as the tabs make theirs.
+    public func tmuxBrowser(for host: Host) -> TmuxBrowser {
+        TmuxBrowser(host: host, services: services) { [weak self] in
+            guard let self else { return nil }
+            let connected = tabs.filter { $0.host.id == host.id && $0.hiddenChannels != nil }
+            let tab = connected.first { $0.id == self.selectedTabID } ?? connected.first
+            return tab?.hiddenChannels
+        }
+    }
+
+    private func insertAndStart(_ tab: TerminalTab<Terminal>) -> TerminalTab<Terminal> {
         let index = tabs.firstIndex { $0.id == selectedTabID }.map { $0 + 1 } ?? tabs.endIndex
         tabs.insert(tab, at: index)
         selectedTabID = tab.id
@@ -106,14 +149,19 @@ public final class TerminalTabs<Terminal: TabTerminal> {
         return tab
     }
 
-    /// Recreates tabs for `hosts`, in their order, as Restore does after Shello was terminated
-    /// (GLOSSARY): after the open tabs, which keep their places and their names, and selects the one
-    /// at `selected`, or else the first if no tab is selected. None of them connects yet: each
-    /// connects once it is on screen, the selected one at once while the tabs show, as after the
-    /// background (README section 4), so that restoring costs at most one Face ID prompt.
-    public func restore(_ hosts: [Host], selecting selected: Int?) {
+    /// Recreates tabs for `hosts`, in their order, with the tmux sessions `tmuxSessions` of the first
+    /// ones as their own, as Restore does after Shello was terminated (GLOSSARY): after the open
+    /// tabs, which keep their places and their names, and selects the one at `selected`, or else the
+    /// first if no tab is selected. None of them connects yet: each connects once it is on screen,
+    /// the selected one at once while the tabs show, as after the background (README section 4), so
+    /// that restoring costs at most one Face ID prompt.
+    public func restore(_ hosts: [Host], tmuxSessions: [TmuxChosenSession?] = [], selecting selected: Int?) {
         guard !hosts.isEmpty else { return }
-        let restored = hosts.map { makeTab(for: $0, isRestored: true) }
+        let restored = hosts.enumerated().map { index, host in
+            makeTab(
+                for: host, tmuxSession: tmuxSessions.indices.contains(index) ? tmuxSessions[index] : nil,
+                isRestored: true)
+        }
         tabs.append(contentsOf: restored)
         if let selected, restored.indices.contains(selected) {
             selectedTabID = restored[selected].id
@@ -125,10 +173,10 @@ public final class TerminalTabs<Terminal: TabTerminal> {
         resumeSelectedTab()
     }
 
-    private func makeTab(for host: Host, isRestored: Bool) -> TerminalTab<Terminal> {
+    private func makeTab(for host: Host, tmuxSession: TmuxChosenSession?, isRestored: Bool) -> TerminalTab<Terminal> {
         TerminalTab(
-            host: host, terminal: makeTerminal(host), services: services, conditions: conditions,
-            isRestored: isRestored, declined: { [weak self] tab in self?.remove(tab) })
+            host: host, tmuxSession: tmuxSession, terminal: makeTerminal(host), services: services,
+            conditions: conditions, isRestored: isRestored, declined: { [weak self] tab in self?.remove(tab) })
     }
 
     /// Selects `tab`. A tab whose connection Shello closed in the background reconnects, once it is

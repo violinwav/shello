@@ -11,7 +11,8 @@ import os
 /// 4). It connects, has the user trust a new host key, blocks a changed one until the user replaces
 /// it, signs in, asking the server's keyboard-interactive questions, starts the login shell, attaches
 /// the terminal to it, runs the host's startup command, and attaches the host's tmux session when
-/// the host has auto-attach on (README section 8), so that a reconnect reattaches it.
+/// the host has auto-attach on (README section 8), or the tmux session the user chose for the tab in
+/// the tmux browser, so that a reconnect reattaches it.
 ///
 /// While it is active, a keepalive checks the connection every keepalive interval, and its round
 /// trip is the tab's latency. When the connection drops, because the network went or the server
@@ -67,8 +68,13 @@ public final class TerminalTab<Terminal: TabTerminal>: Identifiable {
     /// How long the last connection took, from the moment it was asked for to the shell's first
     /// output, its prompt: README section 16's "tap to usable prompt" for the first connection.
     public private(set) var timeToPrompt: Duration?
-    /// What the last connection did about the host's tmux session, when the host has auto-attach on
-    /// (README section 8): attached it, or ran a plain shell, and why. Nil with auto-attach off.
+    /// The tmux session the tab attaches as its own, chosen in the tmux browser (README section 8),
+    /// instead of its host's: on every connection, whether the host has auto-attach on or not. Nil
+    /// for a tab that attaches its host's tmux session, if any.
+    public let tmuxSession: TmuxChosenSession?
+    /// What the last connection did about the tab's tmux session, when the host has auto-attach on
+    /// or the tab has a session of its own (README section 8): attached it, or ran a plain shell, and
+    /// why. Nil otherwise.
     public private(set) var tmux: TmuxAttachment?
     /// The host's port forwards, as the host had them when the tab last connected, and how each one
     /// stands (README section 4).
@@ -142,13 +148,15 @@ public final class TerminalTab<Terminal: TabTerminal>: Identifiable {
     @ObservationIgnored private var signInAnswer: CheckedContinuation<[Secret]?, Never>?
     @ObservationIgnored private var promptInterval: (state: OSSignpostIntervalState, start: ContinuousClock.Instant)?
 
-    /// A tab for `host`, which connects once it starts; or, `isRestored`, a tab that Restore
-    /// recreated, which waits in `TabState.restored` until it is resumed.
+    /// A tab for `host`, which connects once it starts, attaching `tmuxSession` if given; or,
+    /// `isRestored`, a tab that Restore recreated, which waits in `TabState.restored` until it is
+    /// resumed.
     init(
-        host: Host, terminal: Terminal, services: TabServices, conditions: TabConditions, isRestored: Bool = false,
-        declined: @escaping @MainActor (TerminalTab) -> Void
+        host: Host, tmuxSession: TmuxChosenSession? = nil, terminal: Terminal, services: TabServices,
+        conditions: TabConditions, isRestored: Bool = false, declined: @escaping @MainActor (TerminalTab) -> Void
     ) {
         self.host = host
+        self.tmuxSession = tmuxSession
         self.terminal = terminal
         self.services = services
         self.conditions = conditions
@@ -315,9 +323,9 @@ public final class TerminalTab<Terminal: TabTerminal>: Identifiable {
     /// attached to the terminal, then the host's startup command, typed once the shell shows its
     /// prompt, so that what it sets, such as `export`, holds in the shell (README section 3).
     ///
-    /// With auto-attach on (README section 8), a hidden channel checks the server's tmux before the
-    /// shell opens, and the command that attaches the host's tmux session, or starts it, is typed
-    /// after the startup command: the startup command runs in the login shell, outside tmux, where
+    /// With auto-attach on (README section 8), or a tmux session of the tab's own, a hidden channel
+    /// checks the server's tmux before the shell opens, and the command that attaches the tmux
+    /// session, or starts it, is typed after the startup command: the startup command runs in the login shell, outside tmux, where
     /// what it sets reaches a tmux session that starts now, and never into a program left running in
     /// a session it reattaches. Without a tmux it can use, the tab runs a plain shell, and its
     /// terminal says why. Every connection goes through here, the first and each reconnect, so a
@@ -327,10 +335,15 @@ public final class TerminalTab<Terminal: TabTerminal>: Identifiable {
             terminal.prepareForNextConnection()
         }
         // Before the shell, not beside it: a server that allows one session per connection
-        // (`MaxSessions 1`) would refuse the second channel.
-        let tmux = try await tmuxAttachment(on: connection)
+        // (`MaxSessions 1`) would refuse the second channel. Such a server refuses the next channel
+        // for a moment after the last one closed, too, so each is asked for again (`ChannelRefusals`).
+        let tmux = try await tmuxAttachment(on: RetryingChannels(channels: connection, sleep: services.sleep))
         try checkCurrent(generation)
-        let shell = try await connection.openShell(for: host, size: terminal.size)
+        let host = host
+        let size = terminal.size
+        let shell = try await ChannelRefusals.retrying(sleep: services.sleep) {
+            try await connection.openShell(for: host, size: size)
+        }
         try checkCurrent(generation)
         self.tmux = tmux
         if case .plainShell(let fallback) = tmux {
@@ -358,17 +371,22 @@ public final class TerminalTab<Terminal: TabTerminal>: Identifiable {
         }
     }
 
-    /// How the connection starts with the host's tmux session, when the host has auto-attach on:
-    /// the server's tmux is checked on a hidden channel, within the host's connect timeout, as
-    /// connecting is. Nil with auto-attach off.
+    /// How the connection starts with the tab's tmux session, its own or, when the host has
+    /// auto-attach on, the host's: the server's tmux is checked on a hidden channel, within the
+    /// host's connect timeout, as connecting is. Nil for a tab without either.
     /// - Throws: What the connection throws when it is gone under the check, or `CancellationError`.
-    private func tmuxAttachment(on connection: any TabConnection) async throws -> TmuxAttachment? {
-        guard host.tmuxAutoAttach else { return nil }
-        let sessionName = host.tmuxSessionName
+    private func tmuxAttachment(on connection: some HiddenChannels) async throws -> TmuxAttachment? {
+        let attach: @Sendable () async throws -> TmuxAttachment
+        if let tmuxSession {
+            attach = { try await Tmux.attachment(chosen: tmuxSession, on: connection) }
+        } else if host.tmuxAutoAttach {
+            let sessionName = host.tmuxSessionName
+            attach = { try await Tmux.attachment(sessionName: sessionName, on: connection) }
+        } else {
+            return nil
+        }
         do {
-            return try await withTimeout(host.connectTimeout, sleep: services.sleep) {
-                try await Tmux.attachment(sessionName: sessionName, on: connection)
-            }
+            return try await withTimeout(host.connectTimeout, sleep: services.sleep, attach)
         } catch is TimedOut {
             TabLog.logger.notice("tmux did not answer within the connect timeout")
             return .plainShell(.unknown("tmux didn’t answer in time"))
@@ -891,8 +909,8 @@ struct StartupCommand: Equatable {
     }
 }
 
-/// The keys that attach the host's tmux session, or start it (`Tmux.attachCommand(for:)`), as the
-/// user would type them, with Return. A space goes first: it keeps the command out of the shell's
+/// The keys that attach the tab's tmux session, or start it (`TmuxAttach.command`), as the user
+/// would type them, with Return. A space goes first: it keeps the command out of the shell's
 /// history where the user set that up, as bash's `HISTCONTROL=ignorespace` and zsh's
 /// `HIST_IGNORE_SPACE` do, since it comes with every connection.
 struct TmuxAttachKeys: Equatable {
@@ -900,8 +918,8 @@ struct TmuxAttachKeys: Equatable {
 
     /// Nil for a connection that runs a plain shell.
     init?(_ attachment: TmuxAttachment) {
-        guard case .attaching(let session, _) = attachment else { return nil }
-        bytes = Array((" " + Tmux.attachCommand(for: session) + "\r").utf8)
+        guard case .attaching(let attach, _) = attachment else { return nil }
+        bytes = Array((" " + attach.command + "\r").utf8)
     }
 }
 

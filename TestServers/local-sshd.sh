@@ -4,11 +4,12 @@
 #
 # Usage: TestServers/local-sshd.sh [start] | stop
 #
-# It runs three sshd as the current user, unprivileged, with host key a, on the ports of the Docker
+# It runs four sshd as the current user, unprivileged, with host key a, on the ports of the Docker
 # servers they stand in for: 127.0.0.1:2222 with OpenSSH's default key exchanges, 127.0.0.1:2224
-# with post-quantum key exchange off, and 127.0.0.1:2226 with the NIST curves and Diffie-Hellman
-# groups only, which allows local forwards only (AllowTcpForwarding local), as the Docker server on
-# that port does. All let that user in with the fixture key TestServers/keys/client_ed25519, and with the
+# with post-quantum key exchange off, 127.0.0.1:2226 with the NIST curves and Diffie-Hellman
+# groups only, which allows local forwards only (AllowTcpForwarding local), and 127.0.0.1:2227, which
+# allows one session channel a connection (MaxSessions 1), as the Docker servers on those ports do.
+# All let that user in with the fixture key TestServers/keys/client_ed25519, and with the
 # keys the tests import (keys/import_fixtures.pub), only: an unprivileged sshd cannot check passwords,
 # nor ask keyboard-interactive questions. Their files live in a directory of their own under $TMPDIR.
 #
@@ -17,17 +18,18 @@
 # where ~ is the servers' own home directory (below): ports 2224 and 2226 also let in the keys in its
 # ~/.ssh/authorized_keys, which start empties.
 #
-# tmux: the server on port 2222 puts this Mac's tmux, if it has one, on the PATH a command gets, as a
-# Linux server's /usr/bin does, where sshd's default PATH leaves out Homebrew's. The others leave it
-# out, as servers without tmux, and give the shell an empty home directory: macOS's bash reads
-# ~/.bashrc even for a command sshd runs, and GitHub's runner puts Homebrew on the PATH there. The
-# tmux they start runs apart from the user's own, in the servers' directory (TMUX_TMPDIR), and stop
-# ends it.
+# tmux: the servers on ports 2222 and 2227 put this Mac's tmux, if it has one, on the PATH a command
+# gets, as a Linux server's /usr/bin does, where sshd's default PATH leaves out Homebrew's. The others
+# leave it out, as servers without tmux, and give the shell an empty home directory: macOS's bash
+# reads ~/.bashrc even for a command sshd runs, and GitHub's runner puts Homebrew on the PATH there.
+# The tmux they start runs apart from the user's own, in the servers' directory (TMUX_TMPDIR), and
+# stop ends it.
 set -euo pipefail
 
 PORT=2222
 CLASSICAL_PORT=2224
 NIST_PORT=2226
+ONE_SESSION_PORT=2227
 # OpenSSH's default key exchanges without the post-quantum ones, and those without curve25519 too,
 # as in openssh/entrypoint.sh.
 CLASSICAL_KEX=curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,diffie-hellman-group-exchange-sha256,diffie-hellman-group16-sha512,diffie-hellman-group18-sha512,diffie-hellman-group14-sha256
@@ -107,16 +109,22 @@ start() {
         >"$STATE/sshd-classical_config"
     write_config "$NIST_PORT" sshd-nist "$installed" "KexAlgorithms $NIST_KEX" "AllowTcpForwarding local" \
         "$without_tmux" >"$STATE/sshd-nist_config"
+    write_config "$ONE_SESSION_PORT" sshd-one-session "$STATE/authorized_keys" "MaxSessions 1" \
+        "SetEnv \"PATH=$with_tmux\" \"TMUX_TMPDIR=$STATE/tmux\"" >"$STATE/sshd-one-session_config"
     /usr/sbin/sshd -f "$STATE/sshd_config" -E "$STATE/sshd.log"
     /usr/sbin/sshd -f "$STATE/sshd-classical_config" -E "$STATE/sshd-classical.log"
     /usr/sbin/sshd -f "$STATE/sshd-nist_config" -E "$STATE/sshd-nist.log"
+    /usr/sbin/sshd -f "$STATE/sshd-one-session_config" -E "$STATE/sshd-one-session.log"
     printf 'Test server on 127.0.0.1:%s, host key a: %s\n' "$PORT" "$(wait_for_banner "$PORT" sshd)"
     printf 'Test server on 127.0.0.1:%s, host key a, post-quantum key exchange off: %s\n' "$CLASSICAL_PORT" \
         "$(wait_for_banner "$CLASSICAL_PORT" sshd-classical)"
     printf 'Test server on 127.0.0.1:%s, host key a, NIST curves and Diffie-Hellman groups only, local forwards only: %s\n' \
         "$NIST_PORT" "$(wait_for_banner "$NIST_PORT" sshd-nist)"
+    printf 'Test server on 127.0.0.1:%s, host key a, one session a connection: %s\n' "$ONE_SESSION_PORT" \
+        "$(wait_for_banner "$ONE_SESSION_PORT" sshd-one-session)"
     if [[ -n $TMUX_COMMAND ]]; then
-        printf 'tmux on 127.0.0.1:%s only: %s, %s\n' "$PORT" "$("$TMUX_COMMAND" -V)" "$TMUX_COMMAND"
+        printf 'tmux on 127.0.0.1:%s and %s only: %s, %s\n' "$PORT" "$ONE_SESSION_PORT" "$("$TMUX_COMMAND" -V)" \
+            "$TMUX_COMMAND"
     else
         printf 'No tmux on this Mac: the tmux tests will skip.\n'
     fi
@@ -125,7 +133,7 @@ start() {
 
 stop() {
     local name
-    for name in sshd sshd-classical sshd-nist; do
+    for name in sshd sshd-classical sshd-nist sshd-one-session; do
         if [[ -f $STATE/$name.pid ]]; then
             kill "$(cat "$STATE/$name.pid")" 2>/dev/null || true
             rm -f "$STATE/$name.pid"

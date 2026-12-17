@@ -155,11 +155,19 @@ private struct TabContent: View {
                     }
                 }
             }
-            .sheet(isPresented: $model.isShowingConnection) {
+            .sheet(isPresented: $model.isShowingConnection, onDismiss: model.connectionSheetDismissed) {
                 if !tab.keyExchanges.isEmpty {
-                    ConnectionSheet(keyExchanges: tab.keyExchanges, forwards: tab.forwards) {
+                    ConnectionSheet(
+                        keyExchanges: tab.keyExchanges, forwards: tab.forwards,
+                        tmuxBrowser: ConnectionSheet.TmuxBrowserLink(
+                            makeBrowser: { model.tmuxBrowser(for: tab.host) },
+                            attach: { session in model.attachAfterConnectionSheet(session, of: tab.host) })
+                    ) {
                         model.isShowingConnection = false
                     }
+                    // The tmux browser on it sees which sessions the tabs show: the terminal screen
+                    // is a full-screen cover, outside the host list's environment.
+                    .environment(model)
                 }
             }
     }
@@ -173,7 +181,7 @@ extension View {
     /// A sheet goes a moment after its question was answered, and SwiftUI then sets its item to nil.
     /// On a fast connection, the tab asks its next question by then, such as the next hop's host key
     /// on a route: that one has a sheet of its own next, which the dismissal leaves to it.
-    fileprivate func questionSheet<Question: Identifiable, Sheet: View>(
+    func questionSheet<Question: Identifiable, Sheet: View>(
         item question: @escaping () -> Question?, dismissed: @escaping (Question) -> Void,
         @ViewBuilder content: @escaping (Question) -> Sheet
     ) -> some View {

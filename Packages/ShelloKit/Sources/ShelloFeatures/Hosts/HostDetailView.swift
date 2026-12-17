@@ -18,6 +18,8 @@ struct HostDetailView: View {
     @State private var explainsLocalNetwork: LocalNetworkExplanation?
     /// The host to connect to once the Local Network sheet has gone.
     @State private var connectsAfterExplanation: Host?
+    /// The host whose tmux browser to show (README section 8).
+    @State private var tmuxBrowserRequest: TmuxBrowserRequest?
     @Environment(TerminalTabsModel.self) private var tabs: TerminalTabsModel?
     @Environment(\.localNetworkNotice) private var localNetworkNotice
 
@@ -89,6 +91,7 @@ struct HostDetailView: View {
                 explainsLocalNetwork = nil
             }
         }
+        .tmuxBrowserSheet($tmuxBrowserRequest)
         .confirmationDialog(
             "Delete “\(model.host?.name ?? "")”?", isPresented: $confirmsDelete, titleVisibility: .visible
         ) {
@@ -139,6 +142,19 @@ struct HostDetailView: View {
                 case .mosh: FooterText("Mosh comes later: this host connects over SSH.")
                 case .vnc: FooterText("Remote desktop comes later.")
                 }
+            }
+
+            if host.protocol != .vnc {
+                // A row as Settings has them, which wraps at the largest text sizes.
+                Section {
+                    Button("tmux Sessions", systemImage: "rectangle.stack") {
+                        tmuxBrowserRequest = TmuxBrowserRequest(host: host, route: try? model.route?.get())
+                    }
+                    .labelStyle(.row)
+                    .disabled(tabs == nil)
+                    .accessibilityHint("Lists the host’s tmux sessions, to attach one in a tab.")
+                }
+                .listRowBackground(Palette.cell)
             }
 
             Section {

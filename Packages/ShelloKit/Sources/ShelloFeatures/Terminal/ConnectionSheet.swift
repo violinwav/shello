@@ -1,4 +1,5 @@
 import ShelloCore
+import ShelloModel
 import ShelloSSH
 import SwiftUI
 import UIKit
@@ -12,11 +13,16 @@ import UIKit
 /// Under them, the tab's port forwards (README section 4), each with how it stands as it changes:
 /// listening on 127.0.0.1 and its port, or on the server's port for a remote forward; not listening
 /// and why, as what the server answered; or off.
+///
+/// Last, tmux Sessions leads to the tmux browser of the tab's host (README section 8), which lists
+/// over the tab's connection.
 struct ConnectionSheet: View {
     /// The connections along the tab's route, the tab's own host's last.
     let keyExchanges: [RouteKeyExchange]
     /// The tab's port forwards.
     let forwards: TabForwards
+    /// The tmux browser of the tab's host, if it has one.
+    var tmuxBrowser: ConnectionSheet.TmuxBrowserLink?
     let close: () -> Void
 
     var body: some View {
@@ -60,6 +66,20 @@ struct ConnectionSheet: View {
                     }
                     .listRowBackground(Palette.cell)
                 }
+                if let tmuxBrowser {
+                    Section {
+                        NavigationLink {
+                            TmuxBrowserView(
+                                browser: tmuxBrowser.makeBrowser(), attach: tmuxBrowser.attach, close: close)
+                        } label: {
+                            Label("tmux Sessions", systemImage: "rectangle.stack")
+                                .labelStyle(.row)
+                        }
+                    } footer: {
+                        FooterText("The server’s tmux sessions, to attach one in a tab.")
+                    }
+                    .listRowBackground(Palette.cell)
+                }
             }
             .font(Typography.body)
             .scrollContentBackground(.hidden)
@@ -73,6 +93,13 @@ struct ConnectionSheet: View {
                 }
             }
         }
+    }
+
+    /// How the sheet reaches the tmux browser of the tab's host: it makes the browser as it is shown,
+    /// and attaches the session chosen there.
+    struct TmuxBrowserLink {
+        let makeBrowser: () -> TmuxBrowser
+        let attach: (TmuxChosenSession) -> Void
     }
 
     private static let postQuantumExplanation =

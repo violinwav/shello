@@ -53,6 +53,8 @@ final class TerminalTabsModel {
     /// once it connects. A tab that connects once it is selected, after the background or after
     /// Restore, leaves VoiceOver where it is.
     @ObservationIgnored private(set) var tabOpenedByTheUser: UUID?
+    /// The tmux session chosen on the connection sheet, which shows once the sheet has gone.
+    @ObservationIgnored private var attachesAfterConnectionSheet: (session: TmuxChosenSession, host: Host)?
 
     /// Tabs that connect with `connector` and record their connections in `hosts`, with terminals
     /// made with `settings` whose Shello keyboards hide while `hardwareKeyboard` says one is attached,
@@ -108,6 +110,43 @@ final class TerminalTabsModel {
         tabOpenedByTheUser = tab.id
         announceSlowConnection(of: tab)
         isShowingTerminals = true
+    }
+
+    /// The tmux browser of `host` (README section 8), over a connected tab of this window, or a
+    /// connection of its own.
+    func tmuxBrowser(for host: Host) -> TmuxBrowser {
+        tabs.tmuxBrowser(for: host)
+    }
+
+    /// Shows the tmux session `session` of `host`, as Attach in the tmux browser does: the tab of this
+    /// window that shows it, or else a new tab that attaches it as its own (README section 8).
+    func attach(_ session: TmuxChosenSession, of host: Host) {
+        noteKeyboardFocus()
+        isShowingConnection = false
+        let shown = tabs.tab(of: host.id, showing: session)
+        let tab = tabs.open(host, tmuxSession: session)
+        if shown == nil {
+            tabOpenedByTheUser = tab.id
+            announceSlowConnection(of: tab)
+        } else {
+            // The sheet went, and a tab that was there shows: VoiceOver hears which.
+            announce("Showing \(name(of: tab))", priority: .low)
+        }
+        isShowingTerminals = true
+    }
+
+    /// Attaches `session` of `host` as `attach(_:of:)` does, chosen in the tmux browser on the
+    /// connection sheet, once the sheet has gone: one presentation at a time.
+    func attachAfterConnectionSheet(_ session: TmuxChosenSession, of host: Host) {
+        attachesAfterConnectionSheet = (session, host)
+        isShowingConnection = false
+    }
+
+    /// The connection sheet went: the session chosen on it, if any, shows now.
+    func connectionSheetDismissed() {
+        guard let (session, host) = attachesAfterConnectionSheet else { return }
+        attachesAfterConnectionSheet = nil
+        attach(session, of: host)
     }
 
     /// Shows the terminal screen on `tab`.
@@ -288,7 +327,7 @@ final class TerminalTabsModel {
     /// restoring costs at most one Face ID prompt.
     func restoreAll() {
         guard let offer = restoreOffer else { return }
-        restore(offer.hosts, selecting: offer.selectedIndex)
+        restore(offer.hosts, tmuxSessions: offer.tmuxSessions, selecting: offer.selectedIndex)
     }
 
     /// Restores the offered tab `id` alone: it opens after the open tabs, connects and shows, and
@@ -296,12 +335,15 @@ final class TerminalTabsModel {
     func restoreTab(_ id: RestoreOffer.Tab.ID) {
         guard let offer = restoreOffer, let tab = offer.tabs.first(where: { $0.id == id }) else { return }
         let rest = offer.removingTab(id)
-        restore([tab.host], selecting: 0, offering: rest.isEmpty ? nil : rest)
+        restore([tab.host], tmuxSessions: [tab.tmuxSession], selecting: 0, offering: rest.isEmpty ? nil : rest)
     }
 
-    /// Restores tabs for `hosts`, selecting the one at `selected`, and shows them; `rest` stays
-    /// offered.
-    private func restore(_ hosts: [Host], selecting selected: Int?, offering rest: RestoreOffer? = nil) {
+    /// Restores tabs for `hosts`, with their tmux sessions `tmuxSessions`, selecting the one at
+    /// `selected`, and shows them; `rest` stays offered.
+    private func restore(
+        _ hosts: [Host], tmuxSessions: [TmuxChosenSession?], selecting selected: Int?,
+        offering rest: RestoreOffer? = nil
+    ) {
         if let rest {
             restoreOffer = rest
         } else {
@@ -310,7 +352,7 @@ final class TerminalTabsModel {
         noteKeyboardFocus()
         isShowingConnection = false
         let wasSelected = tabs.selectedTabID
-        tabs.restore(hosts, selecting: selected)
+        tabs.restore(hosts, tmuxSessions: tmuxSessions, selecting: selected)
         if let tab = selectedTab, tab.id != wasSelected {
             tabOpenedByTheUser = tab.id
             announceSlowConnection(of: tab)

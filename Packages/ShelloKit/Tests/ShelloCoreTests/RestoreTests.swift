@@ -115,7 +115,9 @@ struct TabRestoreTests {
         #expect(test.server.tries == 1)
         #expect(test.server.routes.map(\.host) == [withTmux])
         #expect(
-            selected.tmux == .attaching(try #require(TmuxSessionName("main")), try #require(TmuxVersion(name: "3.4"))))
+            selected.tmux
+                == .attaching(TmuxAttach(try #require(TmuxSessionName("main"))), try #require(TmuxVersion(name: "3.4")))
+        )
         await waitUntil { shell.input.contains("new-session") }
         #expect(shell.input == " tmux -u new-session -A -s 'main'\r")
         #expect(test.tabs.tabs.filter { $0.state == .restored }.map(\.host.name) == ["nas", "db"])

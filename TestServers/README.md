@@ -9,6 +9,7 @@ Disposable OpenSSH servers for Shello's integration and UI tests, so that nobody
 | 2224 | OpenSSH 10.3 with post-quantum key exchange off | `curve25519-sha256` | 3.7c |
 | 2225 | OpenSSH 8.8 (Alpine 3.15), the oldest OpenSSH Shello supports (README section 4) | `curve25519-sha256` | none |
 | 2226 | OpenSSH 10.3 with the NIST curves and Diffie-Hellman groups only, as a server in FIPS mode, which allows local forwards only (`AllowTcpForwarding local`), as a hardened server may | `ecdh-sha2-nistp256` | 3.7c |
+| 2227 | OpenSSH 10.3 that allows one session channel a connection (`MaxSessions 1`), as a hardened server may: a tab's shell leaves no room for a hidden channel beside it | `mlkem768x25519-sha256` | 3.7c |
 
 Everything here is a test fixture and public: the users, the password, the one-time code's secret and every key in `keys/`. Never use them anywhere else.
 
@@ -20,7 +21,7 @@ With Docker Desktop running:
 TestServers/ssh-server.sh
 ```
 
-The script builds the images, starts the five servers and waits until each greets:
+The script builds the images, starts the six servers and waits until each greets:
 
 ```
 Test server on 127.0.0.1:2222, host key a: SSH-2.0-OpenSSH_10.3
@@ -28,6 +29,7 @@ Test server on 127.0.0.1:2223, host key a: SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu1
 Test server on 127.0.0.1:2224, host key a, post-quantum key exchange off: SSH-2.0-OpenSSH_10.3
 Test server on 127.0.0.1:2225, host key a: SSH-2.0-OpenSSH_8.8
 Test server on 127.0.0.1:2226, host key a, NIST curves and Diffie-Hellman groups only, local forwards only: SSH-2.0-OpenSSH_10.3
+Test server on 127.0.0.1:2227, host key a, one session a connection: SSH-2.0-OpenSSH_10.3
 ```
 
 | Command | What it does |
@@ -39,7 +41,7 @@ Test server on 127.0.0.1:2226, host key a, NIST curves and Diffie-Hellman groups
 
 Each image is pinned by the digest of its multi-platform image, and takes its packages from a branch that only takes fixes, or no longer changes:
 
-- OpenSSH 10: Alpine 3.24 with Alpine's `openssh-server` package (OpenSSH 10.3). Port 2224 runs the same image with `KexAlgorithms` limited to OpenSSH's classical defaults, port 2226 with those without curve25519 (`entrypoint.sh`, `KEX=classical` and `KEX=nist`), and with local forwards only (`TCP_FORWARDING=local`).
+- OpenSSH 10: Alpine 3.24 with Alpine's `openssh-server` package (OpenSSH 10.3). Port 2224 runs the same image with `KexAlgorithms` limited to OpenSSH's classical defaults, port 2226 with those without curve25519 (`entrypoint.sh`, `KEX=classical` and `KEX=nist`), and with local forwards only (`TCP_FORWARDING=local`). Port 2227 runs it with `MaxSessions 1` (`MAX_SESSIONS=1`).
 - OpenSSH 9: Ubuntu 24.04 with Ubuntu's `openssh-server` package (OpenSSH 9.6).
 - OpenSSH 8.8: Alpine 3.15, past its end of support, with Alpine's `openssh-server` package (OpenSSH 8.8p1). OpenSSH 8.8 has `sntrup761x25519-sha512@openssh.com` but offers it only when configured to, which 9.0 changed, so Shello negotiates `curve25519-sha256` with it.
 
@@ -69,8 +71,8 @@ OpenSSH before 9.9 knows `sntrup761x25519-sha512` only as `sntrup761x25519-sha51
 
 | | |
 | --- | --- |
-| Server | `localhost`, port 2222, 2223, 2224, 2225 or 2226 |
-| User | `shello`; on the Alpine servers (2222, 2224, 2225 and 2226) also `shello-otp` and `shello-2fa` |
+| Server | `localhost`, port 2222, 2223, 2224, 2225, 2226 or 2227 |
+| User | `shello`; on the Alpine servers (2222, 2224, 2225, 2226 and 2227) also `shello-otp` and `shello-2fa` |
 | Password | `shello-test-password`, for every user |
 | SSH key | `keys/client_ed25519` (Ed25519), for `shello` and `shello-2fa`; `keys/client_ed25519_encrypted` is the same key with the passphrase `shello-test-passphrase` |
 | Imported keys | The keys the tests import, Ed25519, ECDSA P-256 and P-384, and RSA 3072, for `shello`: their private keys are in `Packages/ShelloKit/Tests/KeyFixtures/Keys`, made by its `make-fixtures.sh`, and their public keys in `keys/import_fixtures.pub` |
@@ -86,19 +88,19 @@ The Alpine servers ask keyboard-interactive questions through PAM (`openssh/pam-
 | `shello-otp` | Keyboard-interactive: `Password:`, then `Verification code:`, the code shown as it is typed. Its password alone is refused. |
 | `shello-2fa` | Its key, then keyboard-interactive: `Verification code:` (`openssh/sshd_config.two-factor`), as a server with two-factor sign-in |
 
-The shell's first line, the message of the day, is `Shello test server`, and on ports 2222, 2224, 2225 and 2226 the prompt is `shello-test:~$`. The UI tests look for both.
+The shell's first line, the message of the day, is `Shello test server`, and on ports 2222, 2224, 2225, 2226 and 2227 the prompt is `shello-test:~$`. The UI tests look for both.
 
 From the Mac's terminal: `ssh -p 2222 shello@localhost`. Git does not keep a key's file mode, so make a copy readable only by you before `ssh -i` takes it.
 
-In Shello: add a host with the address `localhost`, port 2222, user `shello` and the method Password, with the password above. Connect asks to trust host key a; its fingerprint is in the table. The terminal's Connection button then shows the key exchange, post-quantum or classical; ports 2223 and 2224 show the others. To see a changed host key blocked, restart the servers with `--host-key b` and connect again; the block sheet then replaces the trusted key. With the method Keyboard-Interactive and the user `shello-otp`, Shello asks the password, then the one-time code. With Attach tmux session on, the tab attaches the tmux session `main`, or starts it, and comes back to it after a reconnect; on port 2225, which has no tmux, the terminal says so and the tab runs a plain shell.
+In Shello: add a host with the address `localhost`, port 2222, user `shello` and the method Password, with the password above. Connect asks to trust host key a; its fingerprint is in the table. The terminal's Connection button then shows the key exchange, post-quantum or classical; ports 2223 and 2224 show the others. To see a changed host key blocked, restart the servers with `--host-key b` and connect again; the block sheet then replaces the trusted key. With the method Keyboard-Interactive and the user `shello-otp`, Shello asks the password, then the one-time code. With Attach tmux session on, the tab attaches the tmux session `main`, or starts it, and comes back to it after a reconnect; on port 2225, which has no tmux, the terminal says so and the tab runs a plain shell. tmux Sessions, in the host's menu or details or the Connection sheet, lists the server's tmux sessions; on port 2227 it lists them over a connection of its own while a tab is connected.
 
 ## Without Docker
 
-`TestServers/local-sshd.sh` runs this Mac's own `/usr/sbin/sshd` as you, unprivileged, with host key a: on port 2222 with OpenSSH's defaults, on port 2224 with post-quantum key exchange off, and on port 2226 with the NIST curves and Diffie-Hellman groups only, and local forwards only, as in Docker. It lets only you in, with `keys/client_ed25519` and the imported keys of `keys/import_fixtures.pub`: an unprivileged sshd cannot check passwords, nor ask keyboard-interactive questions. There is no OpenSSH 9 or 8.8 without Docker. `TestServers/local-sshd.sh stop` stops all three. CI runs it, because GitHub's macOS runners have no Docker.
+`TestServers/local-sshd.sh` runs this Mac's own `/usr/sbin/sshd` as you, unprivileged, with host key a: on port 2222 with OpenSSH's defaults, on port 2224 with post-quantum key exchange off, on port 2226 with the NIST curves and Diffie-Hellman groups only, and local forwards only, and on port 2227 with one session a connection (`MaxSessions 1`), as in Docker. It lets only you in, with `keys/client_ed25519` and the imported keys of `keys/import_fixtures.pub`: an unprivileged sshd cannot check passwords, nor ask keyboard-interactive questions. There is no OpenSSH 9 or 8.8 without Docker. `TestServers/local-sshd.sh stop` stops all four. CI runs it, because GitHub's macOS runners have no Docker.
 
 Installing an SSH key on a host writes to `~/.ssh/authorized_keys`, which on port 2222 is your own. So the tests that install keys use port 2224 only, in Docker too: there `~` is the servers' own home directory (below), and ports 2224 and 2226 also let in the keys installed in its `~/.ssh/authorized_keys`, which `local-sshd.sh` empties each time it starts.
 
-tmux: the server on port 2222 puts this Mac's tmux, if it has one (`brew install tmux`), on the `PATH` a command gets, which sshd's default `/usr/bin:/bin:/usr/sbin:/sbin` leaves out, as a Linux server's `/usr/bin` has it. Ports 2224 and 2226 leave it out, as servers without tmux, and give the shell an empty home directory of the servers' own: macOS's bash reads `~/.bashrc` even for a command that sshd runs, and on GitHub's runner that file puts Homebrew on the `PATH`. The tmux they start keeps its socket in the servers' own directory (`TMUX_TMPDIR`), apart from your own tmux sessions, and `stop` ends it. Without tmux on the Mac, the tmux tests skip. GitHub's macOS runner image has no tmux either, so CI installs it with Homebrew first.
+tmux: the servers on ports 2222 and 2227 put this Mac's tmux, if it has one (`brew install tmux`), on the `PATH` a command gets, which sshd's default `/usr/bin:/bin:/usr/sbin:/sbin` leaves out, as a Linux server's `/usr/bin` has it. Ports 2224 and 2226 leave it out, as servers without tmux, and give the shell an empty home directory of the servers' own: macOS's bash reads `~/.bashrc` even for a command that sshd runs, and on GitHub's runner that file puts Homebrew on the `PATH`. The tmux they start keeps its socket in the servers' own directory (`TMUX_TMPDIR`), apart from your own tmux sessions, and `stop` ends it. Without tmux on the Mac, the tmux tests skip. GitHub's macOS runner image has no tmux either, so CI installs it with Homebrew first.
 
 The tests need to know the user then. Pass it on through xcodebuild, which hands `TEST_RUNNER_`-prefixed variables to the tests without the prefix:
 
@@ -119,6 +121,7 @@ With `SHELLO_TEST_SERVER_USER` set, the tests that sign in with a password or ke
 - `ShelloSSHTests` (`ForwardTests`): port forwards over a connection to port 2222, to the server's own sshd as the server reaches it: a local forward, and a dynamic forward that a SOCKS5 client in the test asks for it by IP address and by the name `localhost`, which the server resolves; a port nothing listens on, refused; and fifty megabytes through a local forward, counted by `seq` in a shell over an SSH connection through the forward, with the process's memory measured.
 - `ShelloCoreTests` (`HostConnectorTests`, `SignInTests`): the first connection's trust question, a trusted key, a changed one and its replacement; signing in with the SSH key through Shello's SSH agent, keyboard-interactive with the one-time codes, and two-factor sign-in, on ports 2222 and 2225.
 - `ShelloCoreTests` (`TmuxIntegrationTests`): tmux auto-attach, which attaches the same tmux session, with what ran in it, after a dropped connection, on port 2222; the plain shell of a server without tmux, on port 2225 in Docker or 2224 with this Mac's sshd; and the tmux parsers on what tmux 3.7c and 3.4 print, on ports 2222 and 2223. Each test leaves no tmux session behind.
+- `ShelloCoreTests` (`TmuxBrowserIntegrationTests`): the tmux browser, which lists a session with three windows, one that rang the bell, attached by a tab, and one whose name has quotes, `;`, `$()`, `#()` and non-ASCII, over the tab's connection on port 2222; over its own connection through a jump host, port 2224 to 2222, which closes once the browser stops; and over its own connection while a tab is connected to port 2227, which allows one session a connection. On port 2227, tabs also auto-attach and attach a chosen session time after time: there, OpenSSH can refuse a channel opened right after another closed, which a tab asks for again. A tab attaches the oddly named session by its identifier, reattaches it after the network drops through `FaultyProxy`, and a restored tab starts it again; nothing in the name runs. A name with a `$` that tmux 3.4 lists escaped is attached by its identifier on ports 2222 and 2223.
 - `ShelloCoreTests` (`ImportedKeySignInTests`, `KeyInstallTests`): signing in with an imported key of each type, on port 2222, and with RSA on port 2225, OpenSSH 8.8; installing a key on a host, once, then signing in with it, on port 2224.
 - `ShelloSSHTests` (`RemoteForwardTests`): remote forwards over a connection to port 2222: the server listens on a port of its loopback, and a second connection of the test reaches that port from the server, over a tunnel, which comes back to a listener the test runs on this Mac; a remote forward asked for while a keepalive waits; a port another connection's forward has, a port below 1024, and the server on port 2226, which allows local forwards only, each refused; a destination nothing listens on, which closes that connection only; fifty mebibytes from the listener on the Mac through a remote forward, with the process's memory measured; and a connection that closes, which ends the server's listening.
 - `ShelloCoreTests` (`ForwardIntegrationTests`): a tab's local forward to the host's own sshd, directly and through a jump host, port 2222 to 2223 in Docker, whose OpenSSH 9.6 banner shows that the destination is reached from the host, or to 2224 with this Mac's sshd; and a forward that stops while the tab reconnects through `FaultyProxy`, then listens again. A tab's remote forward to a listener on this Mac, beside one on port 22, which the server refuses to the test user, and through a jump host, where the host behind it listens, port 2223 in Docker, and the jump host does not; and a remote forward that the tab requests again once it reconnected through `FaultyProxy`.
@@ -126,6 +129,7 @@ With `SHELLO_TEST_SERVER_USER` set, the tests that sign in with a password or ke
 - `ShelloFeaturesTests` (`SignInPromptTests`): the terminal's sign-in sheet, on port 2222.
 - `ShelloUITests/ConnectionTests`: the trust sheet, the changed host key sheet and its replacement, sign-in with a password, the SSH key and keyboard-interactive to the shell, and the Connection sheet, post-quantum on port 2222 and classical on port 2224.
 - `ShelloUITests/ImportedKeyTests`: installing a key on a host over a tab's connection, on port 2224.
+- `ShelloUITests/TmuxBrowserTests`: a session the test starts on port 2222, listed in the tmux browser opened from the host list, attached in a new tab; and the browser from a tab's Connection sheet. CI runs it in the `ui-extra` job, which installs tmux and starts this Mac's sshd for it.
 - `ShelloUITests/JumpHostTests`: a host behind a jump host set up in the host editor, port 2222 to 2224, connected to the shell.
 - `ShelloUITests/OpenSSHImportTests`: the same route imported from an OpenSSH config file and a known_hosts file that the test writes to the simulator's On My iPhone, with host key a for both hops, the second under a hashed name; the imported host connects to the shell without a trust question. CI runs it in the `ui-files` job, which starts this Mac's sshd for it.
 - `ShelloUITests/PortForwardTests`: a host with port forwards set up in the host editor, connected on port 2222, whose Connection sheet lists one forward that listens, through which the test reads the sshd's banner, one whose port the test already has, and one that is off. Another host has a remote forward to a listener the test runs on this Mac, one on port 22, which the server refuses, and a local forward to the remote forward's port on the server: a connection to the local forward goes to the server and back through the remote forward to the test's listener.
@@ -144,8 +148,8 @@ They check that a server greets on its port, and skip with a message that points
 | `openssh/sshd_config.two-factor` | The settings the Alpine images add for `shello-2fa`: its key, then keyboard-interactive |
 | `openssh/pam-sshd` | PAM on the Alpine images: the password, the one-time code, or both, as each user signs in |
 | `openssh/google_authenticator` | The one-time code's secret, for `pam_google_authenticator` |
-| `openssh/entrypoint.sh` | Starts sshd with host key a or b, as `HOST_KEY` says, the key exchanges `KEX` names, keyboard-interactive through PAM as `KEYBOARD_INTERACTIVE` says, without per-source penalties as `PER_SOURCE_PENALTIES` says, and with local forwards only as `TCP_FORWARDING` says |
-| `local-sshd.sh` | This Mac's own sshd as the test servers on ports 2222, 2224 and 2226 |
+| `openssh/entrypoint.sh` | Starts sshd with host key a or b, as `HOST_KEY` says, the key exchanges `KEX` names, keyboard-interactive through PAM as `KEYBOARD_INTERACTIVE` says, without per-source penalties as `PER_SOURCE_PENALTIES` says, with local forwards only as `TCP_FORWARDING` says, and with one session a connection as `MAX_SESSIONS` says |
+| `local-sshd.sh` | This Mac's own sshd as the test servers on ports 2222, 2224, 2226 and 2227 |
 | `keys/` | The host keys a and b, and the client key, made with `ssh-keygen -t ed25519` for these tests only; `import_fixtures.pub`, the public keys of the keys the tests import |
 
 To move to a newer image, take the digest that `docker buildx imagetools inspect alpine:3.24` (or `ubuntu:24.04`, or `alpine:3.15`) prints for the image index and put it in the Dockerfile's `FROM` line.

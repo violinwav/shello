@@ -98,6 +98,27 @@ struct RestoreModelTests {
         #expect(nextLaunchRemembers() == RememberedTabs(hostIDs: [web.id], selectedIndex: 0))
     }
 
+    /// A tab attached from the tmux browser comes back to its own session, whether all the tabs are
+    /// restored or it alone, and is remembered with it.
+    @Test func tabsComeBackToTheTmuxSessionsChosenInTheBrowser() async throws {
+        let deploy = try #require(TmuxChosenSession(name: "my deploy"))
+        let store = RememberedTabsStore(file: file, openWindows: { ["window"] })
+        _ = store.windowAppeared("window")
+        store.remember(
+            RememberedTabs(
+                hostIDs: [nas.id, deleted, web.id, nas.id], tmuxSessions: [nil, deploy, deploy, nil], selectedIndex: 0),
+            ofWindow: "window")
+        let model = await launch()
+
+        model.restoreTab(try #require(model.restoreOffer).tabs[1].id)
+        #expect(model.tabs.tabs.map(\.tmuxSession) == [deploy])
+        model.restoreAll()
+
+        #expect(model.tabs.tabs.map(\.host.name) == ["web", "nas", "nas"])
+        #expect(model.tabs.tabs.map(\.tmuxSession) == [deploy, nil, nil])
+        #expect(nextLaunchRemembers().tmuxSessions == [deploy, nil, nil])
+    }
+
     /// Which offered tab connects at once if all are restored: the selected one; once that one was
     /// restored alone and stays selected, none of the others.
     @Test func selectedTabConnectsAtOnceUnlessItWasRestoredAlready() async throws {

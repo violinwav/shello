@@ -121,6 +121,15 @@ final class HostListModel {
         }
     }
 
+    /// The route to `host` through its jump hosts as they are saved now (README section 3), or nil if
+    /// Shello refuses it or cannot read the hosts.
+    func route(to host: Host) async -> Route? {
+        guard !host.jumpHostIDs.isEmpty else { return try? Route(to: host, hosts: [:]) }
+        guard let saved = try? await repository.hosts() else { return nil }
+        return try? Route(
+            to: host, hosts: Dictionary(saved.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }))
+    }
+
     /// Deletes a host and its password, and returns whether it worked. The repository keeps a
     /// tombstone (README section 15), so that sync can carry the deletion later.
     @discardableResult

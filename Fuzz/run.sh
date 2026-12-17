@@ -60,16 +60,22 @@ docker run --rm --volume "$REPO:/shello:ro" --workdir /tmp --env "SECONDS_PER_TA
     printf "\x0d\x00\x00\x00\x03key\x00\x00\x00\x04data\x00\x00\x00\x02" >ssh-agent-protocol-corpus/sign-unframed
     fuzz ssh-agent-protocol
 
-    # tmux output (STACK section 7.6): the parsers of what tmux -V prints and of the sessions that
-    # list-sessions lists in the format Shello gives it, as they ship, with the target in one module.
+    # tmux output (STACK section 7.6): the parsers of what tmux -V prints, of the sessions that
+    # list-sessions lists in the format Shello gives it, of the sessions, windows and clients the tmux
+    # browser lists, and of the names tmux lists escaped, as they ship, with the target in one module.
     swiftc -sanitize=fuzzer,address -parse-as-library -O -g \
         /shello/Packages/ShelloKit/Sources/ShelloTmux/TmuxVersion.swift \
         /shello/Packages/ShelloKit/Sources/ShelloTmux/TmuxSession.swift \
+        /shello/Packages/ShelloKit/Sources/ShelloTmux/TmuxSnapshot.swift \
+        /shello/Packages/ShelloKit/Sources/ShelloTmux/TmuxName.swift \
         /shello/Fuzz/TmuxOutput/FuzzTarget.swift \
         -o tmux-output
 
     # Seeds: versions as tmux 3.4, 3.7c and a development build print them, one after a message of
-    # the day, and sessions as tmux 3.4 lists them.
+    # the day; sessions as tmux 3.4 lists them; what the tmux browser lists, as tmux 3.4 lists it, with
+    # a name whose backslash it escaped and one with a quote, a semicolon and $(); a session that
+    # new-session started; and a name with escapes, a $ that tmux 3.4 escaped and a #(). Octal
+    # escapes stand for the backslashes, quotes and apostrophes.
     mkdir -p tmux-output-corpus
     printf "tmux 3.4\n" >tmux-output-corpus/version
     printf "tmux 3.7c\n" >tmux-output-corpus/version-with-letter
@@ -77,6 +83,15 @@ docker run --rm --volume "$REPO:/shello:ro" --workdir /tmp --env "SECONDS_PER_TA
     printf "Shello test server\r\ntmux 3.2a\r\n" >tmux-output-corpus/version-after-motd
     printf "\$0\t1792738688\t0\t3\tmain\n\$1\t1792738688\t1\t1\tz\303\274rich-1\n\$4\t1792738688\t0\t1\tdot_x\n" \
         >tmux-output-corpus/sessions
+    printf "S\t\$2\t1797461757\t1797461757\t0\ta\134\134b c\nS\t\$1\t1797461757\t1797461757\t0\tq\042; \$(id) z\303\274rich\n" \
+        >tmux-output-corpus/snapshot
+    printf "S\t\$0\t1797461757\t1797461758\t1\tmain\nW\t\$2\t@4\t0\t1\t0\t0\tsh\nW\t\$1\t@3\t0\t1\t0\t0\tw;\$(id)\n" \
+        >>tmux-output-corpus/snapshot
+    printf "W\t\$0\t@0\t0\t1\t0\t0\tzsh\nW\t\$0\t@1\t1\t0\t0\t1\tnvim edit\nW\t\$0\t@2\t2\t0\t1\t0\tlogs\n" \
+        >>tmux-output-corpus/snapshot
+    printf "C\t\$0\t1797461758\t1797461758\t80\t24\t/dev/pts/5\n" >>tmux-output-corpus/snapshot
+    printf "S\t\$7\tit\047s ##(id)\n" >tmux-output-corpus/started-session
+    printf "a\134\134b \134033 \134\134\$HOME #(x) z\134303\134274rich\n" >tmux-output-corpus/escaped-name
     fuzz tmux-output
 
     # Private keys as the user pastes them (README section 13): what Shello reads of their text

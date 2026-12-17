@@ -17,6 +17,8 @@ struct HostListView: View {
     @State private var hostToDelete: Host?
     /// The hosts that connect through the host to delete, which its confirmation names.
     @State private var hostsJumpingThroughHostToDelete: [Host] = []
+    /// The host whose tmux browser to show (README section 8).
+    @State private var tmuxBrowserRequest: TmuxBrowserRequest?
     @Environment(TerminalTabsModel.self) private var tabs: TerminalTabsModel?
     @AccessibilityFocusState private var voiceOverFocus: ListFocus?
 
@@ -59,6 +61,7 @@ struct HostListView: View {
                 HostEditorView(repository: model.repository, secrets: model.secrets, keys: model.keys, host: route.host)
             }
             .sheet(isPresented: $showsSettings) { SettingsView() }
+            .tmuxBrowserSheet($tmuxBrowserRequest)
             .confirmationDialog(
                 hostToDelete.map { "Delete “\($0.name)”?" } ?? "",
                 isPresented: isPresented($hostToDelete),
@@ -161,8 +164,24 @@ struct HostListView: View {
         .contextMenu {
             Button("Edit", systemImage: "pencil") { editorRoute = EditorRoute(host: host) }
             favoriteButton(host)
+            if host.protocol != .vnc, tabs != nil {
+                Button("tmux Sessions", systemImage: "rectangle.stack") { browseTmuxSessions(of: host) }
+            }
             Divider()
             Button("Delete", systemImage: "trash", role: .destructive) { confirmDeletion(of: host) }
+        }
+        // In VoiceOver's Actions rotor too, beside the swipe actions.
+        .accessibilityActions {
+            if host.protocol != .vnc, tabs != nil {
+                Button("tmux Sessions") { browseTmuxSessions(of: host) }
+            }
+        }
+    }
+
+    /// Shows the tmux browser of `host`, with its route as it is saved now.
+    private func browseTmuxSessions(of host: Host) {
+        Task {
+            tmuxBrowserRequest = TmuxBrowserRequest(host: host, route: await model.route(to: host))
         }
     }
 

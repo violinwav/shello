@@ -2,8 +2,8 @@ import Foundation
 import ShelloModel
 
 /// The tabs a window offers to restore after Shello was terminated (GLOSSARY: Restore): of the tabs
-/// it remembers, those whose host Shello still has, as the host is now, in their order, and the
-/// selected one among them. A tab whose host was deleted since is left out, and counted, so that
+/// it remembers, those whose host Shello still has, as the host is now, with the tmux session each
+/// one attached from the tmux browser, in their order, and the selected one among them. A tab whose host was deleted since is left out, and counted, so that
 /// the offer can say so.
 public struct RestoreOffer: Hashable, Sendable {
     /// A tab to restore.
@@ -11,6 +11,9 @@ public struct RestoreOffer: Hashable, Sendable {
         /// The same while the offer shows, whatever happens to the host or to the other tabs.
         public let id: UUID
         public let host: Host
+        /// The tmux session the tab attaches as its own, chosen in the tmux browser; nil for one
+        /// that attaches its host's, if any.
+        public let tmuxSession: TmuxChosenSession?
     }
 
     /// The tabs to restore, in their order.
@@ -24,14 +27,15 @@ public struct RestoreOffer: Hashable, Sendable {
     /// What `remembered` offers, with the hosts Shello has saved, `saved`, by identifier.
     public init(_ remembered: RememberedTabs, hosts saved: [Host.ID: Host]) {
         self.init(
-            remembered.hostIDs.map { (id: UUID(), hostID: $0) }, selectedIndex: remembered.selectedIndex,
-            hosts: saved, deletedHostCount: 0)
+            zip(remembered.hostIDs, remembered.tmuxSessions).map { (id: UUID(), hostID: $0, tmuxSession: $1) },
+            selectedIndex: remembered.selectedIndex, hosts: saved, deletedHostCount: 0)
     }
 
     /// The tabs of `candidates` whose host is among `saved`; those that are not are left out, and
     /// counted with `deletedHostCount`.
     private init(
-        _ candidates: [(id: UUID, hostID: Host.ID)], selectedIndex selected: Int?, hosts saved: [Host.ID: Host],
+        _ candidates: [(id: UUID, hostID: Host.ID, tmuxSession: TmuxChosenSession?)], selectedIndex selected: Int?,
+        hosts saved: [Host.ID: Host],
         deletedHostCount: Int
     ) {
         var tabs: [Tab] = []
@@ -42,7 +46,7 @@ public struct RestoreOffer: Hashable, Sendable {
                 selectedIndex = tabs.count
             }
             if let host = saved[candidate.hostID] {
-                tabs.append(Tab(id: candidate.id, host: host))
+                tabs.append(Tab(id: candidate.id, host: host, tmuxSession: candidate.tmuxSession))
             }
         }
         // Past the last tab kept: the last one.
@@ -61,6 +65,9 @@ public struct RestoreOffer: Hashable, Sendable {
     /// The host of each tab, in the tabs' order.
     public var hosts: [Host] { tabs.map(\.host) }
 
+    /// The tmux session of each tab, in the tabs' order: nil for one that attaches its host's.
+    public var tmuxSessions: [TmuxChosenSession?] { tabs.map(\.tmuxSession) }
+
     /// Whether there is nothing to restore: every remembered tab's host was deleted.
     public var isEmpty: Bool { tabs.isEmpty }
 
@@ -68,7 +75,8 @@ public struct RestoreOffer: Hashable, Sendable {
     /// deleted meanwhile are left out, and counted with the others.
     public func updated(with saved: [Host.ID: Host]) -> RestoreOffer {
         RestoreOffer(
-            tabs.map { (id: $0.id, hostID: $0.host.id) }, selectedIndex: selectedIndex, hosts: saved,
+            tabs.map { (id: $0.id, hostID: $0.host.id, tmuxSession: $0.tmuxSession) }, selectedIndex: selectedIndex,
+            hosts: saved,
             deletedHostCount: deletedHostCount)
     }
 

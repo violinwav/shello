@@ -87,8 +87,12 @@ A host's setting by which each connection of its tabs attaches the host's tmux s
 _Avoid_: Auto-connect, tmux mode
 
 **Plain shell**:
-The login shell of a tab that attaches no tmux session: what a host with auto-attach on gets when the server's tmux is missing or too old, which the tab's terminal then says.
+The login shell of a tab that attaches no tmux session: what a host with auto-attach on, or a tab attached from the tmux browser, gets when the server's tmux is missing or too old, or the tab's tmux session cannot be started again, which the tab's terminal then says.
 _Avoid_: Bare shell, raw shell
+
+**tmux browser**:
+The screen that lists a host's tmux sessions, with their windows, attached clients and activity and bell flags, from the host list or a tab's Connection sheet. Attach opens a tab with that tmux session as its own, which it reattaches on each reconnect and once restored, or brings forward the tab of the window that shows it. It lists over a hidden channel of a tab connected to the host, or else over a connection of its own that closes with it.
+_Avoid_: Session list, session manager, tmux picker
 
 **Port forward**:
 A host's setting by which a port listens while one of the host's tabs is connected, and each connection to it is carried over the tab's connection: a local forward or a dynamic forward, which listen on this device's loopback, 127.0.0.1, only while Shello is in the foreground, and reach a destination the server reaches; or a remote forward, which has the server listen, and reaches a destination this device reaches. Behind jump hosts it runs over the connection to the host. Other apps on the device can reach a local or dynamic forward meanwhile; one that is off is kept, and does nothing.

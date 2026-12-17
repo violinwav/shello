@@ -1,6 +1,7 @@
 // tmux on a server, which Shello asks over hidden channels (docs/spec/STACK.md section 7.6): its
-// version, which decides whether a connection attaches a tmux session (README section 8), and its
-// sessions. No UIKit, so that it stays buildable on Linux (STACK section 4).
+// version, which decides whether a connection attaches a tmux session (README section 8), its
+// sessions, and what the tmux browser lists. No UIKit, so that it stays buildable on Linux (STACK
+// section 4).
 import ShelloModel
 import ShelloSSH
 
@@ -22,6 +23,15 @@ public enum Tmux {
     /// have 3.4 and 3.7c.
     public static let minimumRelease = TmuxVersion.Release(major: 1, minor: 8)
 
+    /// The oldest tmux that the tmux browser (GLOSSARY) lists: 3.2. Its formats need 2.4
+    /// (`client_name`; `session_activity` came with 2.1). tmux reads a new session's name as a format
+    /// from 2.7 on, which is why each `#` is doubled. And from 3.2 on, tmux keeps a session's name
+    /// with what it would not print escaped (`TmuxName`), so that a listed name has no tab, which
+    /// the formats separate their fields with, and reads back as the name it stands for. The
+    /// distributions whose OpenSSH is 8.8 or later ship 3.2a or later; the test servers have 3.4
+    /// and 3.7c, and CI Homebrew's latest.
+    public static let browserMinimumRelease = TmuxVersion.Release(major: 3, minor: 2)
+
     /// The command that prints tmux's version.
     static let versionCommand = "tmux -V"
 
@@ -29,16 +39,36 @@ public enum Tmux {
     /// the format's tabs and the names' UTF-8 on as they are, whatever the server's locale.
     static let listSessionsCommand = "tmux -u list-sessions -F \(shellQuoted(TmuxSession.listFormat))"
 
+    /// The command that lists what the tmux browser shows, in one tmux client, so that the three lists
+    /// are of the same moment: the sessions, every session's windows, and the clients, each in its
+    /// format of `TmuxSnapshot`. With `-u`, tmux passes the formats' tabs and the names' UTF-8 on as
+    /// they are, whatever the server's locale.
+    public static let snapshotCommand =
+        "tmux -u list-sessions -F \(shellQuoted(TmuxSnapshot.sessionFormat))"
+        + " ';' list-windows -a -F \(shellQuoted(TmuxSnapshot.windowFormat))"
+        + " ';' list-clients -F \(shellQuoted(TmuxSnapshot.clientFormat))"
+
     /// Checks tmux on the server on a hidden channel: `tmux -V`, with the `PATH` the server gives a
     /// command, as `ssh host tmux -V` runs it. A tmux that only the login shell's profile puts on the
     /// `PATH`, as Homebrew's on a Mac, counts as missing.
     /// - Throws: `CancellationError`, or the `SSHError` of a connection that is gone. A command that
     ///   failed otherwise is a result: Shello cannot tell what tmux there is.
     public static func check(on channels: some HiddenChannels) async throws -> TmuxCheck {
+        try await check(on: channels, passingOnRefusal: false)
+    }
+
+    /// As `check(on:)`, but a channel the server refused, as one that allows a single session a
+    /// connection (`MaxSessions 1`) refuses a second one beside a tab's shell, is thrown as
+    /// `SSHError.channelRefused`: the tmux browser then asks on a connection of its own.
+    public static func checkForBrowser(on channels: some HiddenChannels) async throws -> TmuxCheck {
+        try await check(on: channels, passingOnRefusal: true)
+    }
+
+    private static func check(on channels: some HiddenChannels, passingOnRefusal: Bool) async throws -> TmuxCheck {
         let result: SSHCommandResult
         do {
             result = try await channels.run(versionCommand)
-        } catch let error as SSHError where error.endsTheConnection {
+        } catch let error as SSHError where error.endsTheConnection || (passingOnRefusal && error.isRefusal) {
             throw error
         } catch is CancellationError {
             throw CancellationError()
@@ -70,11 +100,72 @@ public enum Tmux {
             return .plainShell(.invalidSessionName(TmuxCheck.detail(sessionName)))
         }
         switch try await check(on: channels) {
-        case .available(let version): return .attaching(name, version)
+        case .available(let version): return .attaching(TmuxAttach(name), version)
         case .missing: return .plainShell(.missing)
         case .tooOld(let version): return .plainShell(.tooOld(version))
         case .unknown(let detail): return .plainShell(.unknown(detail))
         }
+    }
+
+    /// How a connection of a tab attached from the tmux browser starts (README section 8): it
+    /// attaches the session the user chose there, `session`, if the server's tmux can, which a hidden
+    /// channel checks first; else it runs a plain shell, for the reason given.
+    ///
+    /// A name a host's own session could have (`TmuxSessionName`) is typed as auto-attach types it,
+    /// `tmux -u new-session -A -s '<name>'`. Any other name is never typed: a hidden channel finds
+    /// the session running under it, or starts it anew, detached, as `new-session -A` would, and the
+    /// tab types `tmux -u attach-session -t '$3'` with tmux's identifier for it. Typed into a shell,
+    /// a name's other characters could reach its line editor as keys: some shells read a byte that
+    /// is not ASCII, in a locale that is not UTF-8, as Meta and a key, and a control character as
+    /// an editing command.
+    /// - Throws: As `check(on:)`, and when the connection is gone under the hidden channel that finds
+    ///   the session.
+    public static func attachment(chosen session: TmuxChosenSession, on channels: some HiddenChannels)
+        async throws -> TmuxAttachment
+    {
+        let version: TmuxVersion
+        switch try await check(on: channels) {
+        case .available(let available): version = available
+        case .missing: return .plainShell(.missing)
+        case .tooOld(let old): return .plainShell(.tooOld(old))
+        case .unknown(let detail): return .plainShell(.unknown(detail))
+        }
+        if let name = TmuxSessionName(session.name) {
+            return .attaching(TmuxAttach(name), version)
+        }
+        guard version.isAtLeast(browserMinimumRelease) else { return .plainShell(.tooOldForBrowser(version)) }
+        do {
+            let id = try await identifier(of: session, on: channels)
+            let command = "tmux -u attach-session -t \(shellQuoted(id))"
+            return .attaching(TmuxAttach(sessionName: session.name, command: command), version)
+        } catch let error as TmuxError {
+            return .plainShell(.sessionNotStarted(session.name, error.detail))
+        }
+    }
+
+    /// tmux's identifier of the session `session` names: the one running under that name, or else
+    /// one started anew under it, detached, as `new-session -A` would start it. A session started
+    /// anew that tmux lists under another name, as tmux 3.4 lists a `$` before a letter, is ended
+    /// again: Shello would not find it under the chosen name on the next reconnect.
+    /// - Throws: `TmuxError` when tmux fails, or the name cannot be given to tmux; the `SSHError` of
+    ///   the connection; or `CancellationError`.
+    static func identifier(of session: TmuxChosenSession, on channels: some HiddenChannels) async throws -> String {
+        if let running = try await sessions(on: channels).first(where: { $0.name == session.name }) {
+            return running.id
+        }
+        guard let argument = TmuxName.argument(forListed: session.name) else {
+            throw TmuxError.unusableName
+        }
+        let result = try await channels.run(
+            "tmux -u new-session -d -P -F \(shellQuoted(TmuxSnapshot.startedFormat)) -s \(shellQuoted(argument))")
+        guard result.exitStatus == 0, let started = TmuxSnapshot.startedSession(in: result.output) else {
+            throw TmuxError.commandFailed(exitStatus: result.exitStatus, TmuxCheck.detail(of: result))
+        }
+        guard started.name == session.name else {
+            _ = try await channels.run("tmux kill-session -t \(shellQuoted(started.id))")
+            throw TmuxError.unusableName
+        }
+        return started.id
     }
 
     /// The command that attaches the tmux session `session`, or starts it if it is not running, as
@@ -93,22 +184,52 @@ public enum Tmux {
     public static func sessions(on channels: some HiddenChannels) async throws -> [TmuxSession] {
         let result = try await channels.run(listSessionsCommand)
         guard result.exitStatus == 0 else {
-            let message = String(decoding: result.errorOutput, as: UTF8.self)
-            // tmux 3.x says "no server running on /tmp/tmux-1000/default", older versions that they
-            // failed to connect.
-            let noServerMessages = ["no server running", "error connecting to", "failed to connect to server"]
-            if result.exitStatus == 1, noServerMessages.contains(where: { message.contains($0) }) {
-                return []
-            }
+            if isNoServer(result) { return [] }
             throw TmuxError.commandFailed(exitStatus: result.exitStatus, TmuxCheck.detail(of: result))
         }
         return TmuxSession.sessions(inListOutput: result.output)
     }
 
+    /// What the tmux browser shows (GLOSSARY): the sessions, their windows and their clients, listed
+    /// on a hidden channel at once; none when no tmux server runs, since tmux's server exits with
+    /// its last session.
+    /// - Throws: `TmuxError` when tmux fails otherwise; the `SSHError` of the connection, such as
+    ///   `channelRefused` from a server that allows one session a connection; or
+    ///   `CancellationError`.
+    public static func snapshot(on channels: some HiddenChannels) async throws -> TmuxSnapshot {
+        let result = try await channels.run(snapshotCommand)
+        guard result.exitStatus == 0 else {
+            if isNoServer(result) { return .empty }
+            throw TmuxError.commandFailed(exitStatus: result.exitStatus, TmuxCheck.detail(of: result))
+        }
+        return TmuxSnapshot(listOutput: result.output)
+    }
+
+    /// Whether tmux failed because no tmux server runs: tmux 3.x says "no server running on
+    /// /tmp/tmux-1000/default", or "error connecting to" it when its socket is not there, older
+    /// versions that they failed to connect.
+    private static func isNoServer(_ result: SSHCommandResult) -> Bool {
+        let message = String(decoding: result.errorOutput, as: UTF8.self)
+        let noServerMessages = ["no server running", "error connecting to", "failed to connect to server"]
+        return result.exitStatus == 1 && noServerMessages.contains { message.contains($0) }
+    }
+
     /// `text` between single quotes, which every shell takes as it is, with each single quote in it
-    /// written as `'\''`: the quoting ends, an escaped quote, and the quoting starts again.
+    /// written as `'\''`: the quoting ends, an escaped quote, and the quoting starts again. Each
+    /// backslash is written the same way, as `'\\'`: fish reads `\\` and `\'` between single quotes
+    /// as escapes, where the other shells keep them. Quotes and backslashes are found by Unicode
+    /// scalar, as the shell finds them by byte: a quote that a combining mark follows is one
+    /// character of Swift's, but still a quote to the shell.
     static func shellQuoted(_ text: String) -> String {
-        "'" + text.replacing("'", with: #"'\''"#) + "'"
+        var quoted = "'"
+        for scalar in text.unicodeScalars {
+            switch scalar {
+            case "'": quoted += #"'\''"#
+            case "\\": quoted += #"'\\'"#
+            default: quoted.unicodeScalars.append(scalar)
+            }
+        }
+        return quoted + "'"
     }
 }
 
@@ -157,17 +278,39 @@ public enum TmuxCheck: Hashable, Sendable {
     }
 }
 
-/// How a connection of a host with auto-attach on starts (README section 8).
+/// How a connection of a host with auto-attach on, or of a tab attached from the tmux browser, starts
+/// (README section 8).
 public enum TmuxAttachment: Hashable, Sendable {
     /// The connection attaches the tmux session, or starts it, with tmux of this version: it types
-    /// `Tmux.attachCommand(for:)` once the startup command is typed.
-    case attaching(TmuxSessionName, TmuxVersion)
+    /// the attachment's command once the startup command is typed.
+    case attaching(TmuxAttach, TmuxVersion)
     /// The connection runs a plain shell (GLOSSARY), for this reason, which a note in the terminal
     /// says.
     case plainShell(TmuxFallback)
 }
 
-/// Why a connection of a host with auto-attach on runs a plain shell instead of its tmux session.
+/// How a connection attaches a tmux session: the session, by its name as tmux lists it, and the
+/// command the tab types for it, after the startup command.
+public struct TmuxAttach: Hashable, Sendable {
+    /// The session's name, as tmux lists it.
+    public let sessionName: String
+    /// What the tab types, without the space before it and the Return after it.
+    public let command: String
+
+    /// Attaches the session `name`, or starts it, as auto-attach does: `Tmux.attachCommand(for:)`.
+    public init(_ name: TmuxSessionName) {
+        sessionName = name.rawValue
+        command = Tmux.attachCommand(for: name)
+    }
+
+    init(sessionName: String, command: String) {
+        self.sessionName = sessionName
+        self.command = command
+    }
+}
+
+/// Why a connection of a host with auto-attach on, or of a tab attached from the tmux browser, runs a
+/// plain shell instead of its tmux session.
 public enum TmuxFallback: Hashable, Sendable {
     /// The server has no tmux.
     case missing
@@ -178,6 +321,12 @@ public enum TmuxFallback: Hashable, Sendable {
     /// The host's tmux session name is not a `TmuxSessionName`; the name, as the terminal can show
     /// it. The host editor and import refuse such a name, so only a damaged database has one.
     case invalidSessionName(String)
+    /// The server's tmux is older than `Tmux.browserMinimumRelease`, which a session chosen in the
+    /// tmux browser needs, when its name is not one a host's session could have.
+    case tooOldForBrowser(TmuxVersion)
+    /// The session chosen in the tmux browser, by its listed name, is gone, and tmux did not start it
+    /// anew, for the reason given.
+    case sessionNotStarted(String, String)
 
     /// The note the terminal shows, one sentence: what the tab does instead, and why.
     public var note: String {
@@ -190,6 +339,12 @@ public enum TmuxFallback: Hashable, Sendable {
             "Shello couldn’t tell which tmux this server has, so this tab runs a plain shell: \(detail)"
         case .invalidSessionName(let name):
             "“\(name)” can’t be a tmux session name, so this tab runs a plain shell."
+        case .tooOldForBrowser(let version):
+            "tmux \(version) on this server is older than \(Tmux.browserMinimumRelease), which attaching this "
+                + "session needs, so this tab runs a plain shell."
+        case .sessionNotStarted(let name, let detail):
+            "The tmux session “\(TmuxCheck.detail(name))” has ended, and Shello couldn’t start it again, so this tab "
+                + "runs a plain shell: \(detail)"
         }
     }
 }
@@ -198,11 +353,23 @@ public enum TmuxFallback: Hashable, Sendable {
 public enum TmuxError: Error, Hashable, Sendable, CustomStringConvertible {
     /// The command exited with this status, or none, saying what is given.
     case commandFailed(exitStatus: Int?, String)
+    /// A name tmux lists that cannot be given back to it (`TmuxName.argument(forListed:)`), or
+    /// that tmux would list otherwise once given back.
+    case unusableName
 
     public var description: String {
         switch self {
         case .commandFailed(let status?, let detail): "tmux failed with status \(status): \(detail)"
         case .commandFailed(nil, let detail): "tmux failed: \(detail)"
+        case .unusableName: "tmux can’t be given the name back"
+        }
+    }
+
+    /// What went wrong, as a note can say it after a colon.
+    var detail: String {
+        switch self {
+        case .commandFailed(_, let detail): detail
+        case .unusableName: "tmux would change its name."
         }
     }
 }
@@ -214,5 +381,10 @@ extension SSHError {
         case .connectionLost, .closed: true
         default: false
         }
+    }
+
+    /// Whether the server refused to open the channel.
+    fileprivate var isRefusal: Bool {
+        if case .channelRefused = self { true } else { false }
     }
 }

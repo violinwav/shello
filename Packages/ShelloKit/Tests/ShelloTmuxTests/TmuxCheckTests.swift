@@ -71,7 +71,9 @@ struct TmuxCheckTests {
         let attachment = try await Tmux.attachment(sessionName: "main", on: FakeChannels(.printed("tmux 3.7c\n")))
 
         #expect(
-            attachment == .attaching(try #require(TmuxSessionName("main")), try #require(TmuxVersion(name: "3.7c"))))
+            attachment
+                == .attaching(
+                    TmuxAttach(try #require(TmuxSessionName("main"))), try #require(TmuxVersion(name: "3.7c"))))
     }
 
     @Test func missingTmuxRunsAPlainShell() async throws {

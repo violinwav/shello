@@ -90,7 +90,8 @@ let package = Package(
         .target(
             name: "ShelloFeatures",
             dependencies: [
-                "ShelloModel", "ShelloStorage", "ShelloSecurity", "ShelloCore", "ShelloSSH", "ShelloTerminalUI",
+                "ShelloModel", "ShelloStorage", "ShelloSecurity", "ShelloCore", "ShelloSSH", "ShelloTmux",
+                "ShelloTerminalUI",
             ],
             exclude: ["Resources/Fonts/README.md"],
             resources: [
@@ -154,7 +155,8 @@ let package = Package(
             name: "ShelloFeaturesTests",
             dependencies: [
                 "ShelloFeatures", "ShelloStorage", "ShelloSecurity", "ShelloModel", "ShelloTerminalUI", "ShelloCore",
-                "ShelloSSH", "KeyFixtures", .product(name: "SnapshotTesting", package: "swift-snapshot-testing"),
+                "ShelloSSH", "ShelloTmux", "KeyFixtures",
+                .product(name: "SnapshotTesting", package: "swift-snapshot-testing"),
             ],
             exclude: ["__Snapshots__"],
             swiftSettings: ui

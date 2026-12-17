@@ -11,6 +11,9 @@ import Synchronization
 /// - `stall()` passes nothing on any more, in either direction, as a network that went silent,
 ///   such as one whose router lost the connection: only the keepalive finds it.
 /// - `restore()` passes new connections on again.
+///
+/// It also counts the connections Shello has open through it, to see one close, and every one it
+/// opened.
 final class FaultyProxy: Sendable {
     /// The port the proxy listens on, on 127.0.0.1.
     let port: UInt16
@@ -22,7 +25,15 @@ final class FaultyProxy: Sendable {
     private struct State {
         var mode = Mode.passing
         var connections: [NWConnection] = []
+        var open = 0
+        var accepted = 0
     }
+
+    /// The connections Shello opened through the proxy and has not closed yet.
+    var openConnectionCount: Int { state.withLock(\.open) }
+
+    /// Every connection Shello opened through the proxy.
+    var acceptedConnectionCount: Int { state.withLock(\.accepted) }
 
     private enum Mode {
         case passing
@@ -68,6 +79,7 @@ final class FaultyProxy: Sendable {
     func cut() {
         let connections = state.withLock { state in
             state.mode = .cut
+            state.open = 0
             defer { state.connections = [] }
             return state.connections
         }
@@ -94,23 +106,31 @@ final class FaultyProxy: Sendable {
         }
         let outbound = NWConnection(
             host: .ipv4(.loopback), port: NWEndpoint.Port(rawValue: targetPort)!, using: .tcp)
-        state.withLock { $0.connections += [inbound, outbound] }
+        state.withLock { state in
+            state.connections += [inbound, outbound]
+            state.open += 1
+            state.accepted += 1
+        }
         inbound.start(queue: queue)
         outbound.start(queue: queue)
-        pipe(from: inbound, to: outbound)
-        pipe(from: outbound, to: inbound)
+        pipe(from: inbound, to: outbound, fromShello: true)
+        pipe(from: outbound, to: inbound, fromShello: false)
     }
 
-    /// Passes what `source` receives on to `destination`, while the proxy passes, then its end.
-    private func pipe(from source: NWConnection, to destination: NWConnection) {
+    /// Passes what `source` receives on to `destination`, while the proxy passes, then its end. The
+    /// end of what Shello sends is its connection closing.
+    private func pipe(from source: NWConnection, to destination: NWConnection, fromShello: Bool) {
         source.receive(minimumIncompleteLength: 1, maximumLength: 64 * 1024) { [weak self] data, _, isComplete, error in
             guard let self, self.state.withLock({ $0.mode }) == .passing else { return }
             let next: @Sendable (NWError?) -> Void = { [weak self] sendError in
                 if isComplete || error != nil || sendError != nil {
+                    if fromShello {
+                        self?.state.withLock { $0.open = max(0, $0.open - 1) }
+                    }
                     destination.send(
                         content: nil, contentContext: .finalMessage, isComplete: true, completion: .idempotent)
                 } else {
-                    self?.pipe(from: source, to: destination)
+                    self?.pipe(from: source, to: destination, fromShello: fromShello)
                 }
             }
             if let data, !data.isEmpty {

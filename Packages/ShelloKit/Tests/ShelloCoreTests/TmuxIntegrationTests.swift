@@ -44,7 +44,7 @@ struct TmuxIntegrationTests {
                 await tabs.close(tab).value
                 return
             }
-            #expect(name.rawValue == session)
+            #expect(name.sessionName == session)
             let before = try await TmuxTestServer.waitForSession(session, attachedClients: 1, on: queries)
             // In the tmux session's shell. The marks have no letter twice in a row, which tmux may draw
             // as one letter repeated.

@@ -166,6 +166,15 @@ final class FakeConnection: TabConnection {
         var answersKeepalives: Bool
         var tmux: FakeTmux
         var commands: [String] = []
+        /// What commands that start with a prefix print, instead of what `tmux` says.
+        var answers: [(prefix: String, output: String)] = []
+        /// Whether hidden channels are refused while the shell is open, as a server that allows one
+        /// session a connection (`MaxSessions 1`) refuses them.
+        var refusesChannelsBesideTheShell = false
+        /// How many of the next channels, hidden or the shell, are refused, as a server that allows one
+        /// session a connection refuses one for a moment after the last one closed.
+        var channelsToRefuse = 0
+        var isShellOpen = false
         /// Whether a command was running when the shell was opened.
         var shellOpenedWhileACommandRan = false
         var runningCommands = 0
@@ -199,16 +208,41 @@ final class FakeConnection: TabConnection {
     /// one session per connection (`MaxSessions 1`) would refuse it.
     var shellOpenedWhileACommandRan: Bool { state.withLock(\.shellOpenedWhileACommandRan) }
 
+    /// Commands that start with `prefix` print `output` from now on, while tmux is installed.
+    func answer(_ prefix: String, with output: String) {
+        state.withLock { $0.answers.insert((prefix, output), at: 0) }
+    }
+
+    /// Hidden channels are refused while the shell is open from now on, as on a server that allows
+    /// one session a connection (`MaxSessions 1`).
+    func refuseChannelsBesideTheShell() {
+        state.withLock { $0.refusesChannelsBesideTheShell = true }
+    }
+
+    /// The next `count` channels, hidden or the shell, are refused.
+    func refuseNextChannels(_ count: Int) {
+        state.withLock { $0.channelsToRefuse = count }
+    }
+
     func run(_ command: String) async throws -> SSHCommandResult {
-        let tmux = state.withLock { state in
+        let (tmux, answer, refuses) = state.withLock { state in
             state.commands.append(command)
             state.runningCommands += 1
-            return state.tmux
+            let refusedNow = state.channelsToRefuse > 0
+            if refusedNow { state.channelsToRefuse -= 1 }
+            return (
+                state.tmux, state.answers.first { command.hasPrefix($0.prefix) }?.output,
+                refusedNow || (state.refusesChannelsBesideTheShell && state.isShellOpen)
+            )
         }
         defer { state.withLock { $0.runningCommands -= 1 } }
+        if refuses {
+            throw SSHError.channelRefused("Session open refused by peer")
+        }
         switch tmux {
         case .installed(let version):
-            return SSHCommandResult(output: Array(version.utf8), errorOutput: [], exitStatus: 0)
+            let output = answer ?? (command.hasPrefix("tmux -V") ? version : "")
+            return SSHCommandResult(output: Array(output.utf8), errorOutput: [], exitStatus: 0)
         case .missing:
             return SSHCommandResult(output: [], errorOutput: Array("sh: tmux: not found\n".utf8), exitStatus: 127)
         case .hangs:
@@ -230,8 +264,17 @@ final class FakeConnection: TabConnection {
     }
 
     func openShell(for host: Host, size: TerminalSize) async throws -> any TerminalByteStream {
+        let refused = state.withLock { state in
+            guard state.channelsToRefuse > 0 else { return false }
+            state.channelsToRefuse -= 1
+            return true
+        }
+        if refused {
+            throw SSHError.channelRefused("Channel opening failure: channel 2 error (2) open failed")
+        }
         state.withLock { state in
             state.shellSizes.append(size)
+            state.isShellOpen = true
             if state.runningCommands > 0 { state.shellOpenedWhileACommandRan = true }
         }
         return shell

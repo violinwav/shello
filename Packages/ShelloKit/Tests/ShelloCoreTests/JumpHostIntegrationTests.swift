@@ -166,7 +166,7 @@ struct JumpHostIntegrationTests {
                 await tabs.close(tab).value
                 return
             }
-            #expect(name.rawValue == session)
+            #expect(name.sessionName == session)
             let before = try await TmuxTestServer.waitForSession(session, attachedClients: 1, on: queries)
             tab.terminal.type("SHELLO_STATE=held-$((40 + 2)); echo set-$((40 + 2))\r")
             await waitUntil { tab.terminal.text.contains("set-42") }

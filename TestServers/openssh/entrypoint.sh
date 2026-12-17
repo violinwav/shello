@@ -20,6 +20,10 @@
 #
 # TCP_FORWARDING=local (default yes) allows local forwards only (AllowTcpForwarding local): the server
 # opens tunnels, as a jump host does, and refuses remote forwards, as a hardened server may.
+#
+# MAX_SESSIONS=1 (default OpenSSH's 10) allows one session channel a connection (MaxSessions 1), as a
+# hardened server may: a tab's shell takes it, and a second channel beside it, such as the tmux
+# browser's hidden channel, is refused.
 set -eu
 
 CLASSICAL_KEX=curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,diffie-hellman-group-exchange-sha256,diffie-hellman-group16-sha512,diffie-hellman-group18-sha512,diffie-hellman-group14-sha256
@@ -69,6 +73,15 @@ yes) ;;
 local) set -- "$@" -o AllowTcpForwarding=local ;;
 *)
     echo "TCP_FORWARDING must be yes or local, not ${TCP_FORWARDING}" >&2
+    exit 64
+    ;;
+esac
+
+case ${MAX_SESSIONS:-default} in
+default) ;;
+1) set -- "$@" -o MaxSessions=1 ;;
+*)
+    echo "MAX_SESSIONS must be default or 1, not ${MAX_SESSIONS}" >&2
     exit 64
     ;;
 esac

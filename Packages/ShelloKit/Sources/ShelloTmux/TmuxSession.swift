@@ -49,23 +49,12 @@ public struct TmuxSession: Hashable, Sendable {
         // A line printed with \r\n, as a pseudo-terminal would.
         let line = line.last == UInt8(ascii: "\r") ? line.dropLast() : line
         let fields = line.split(separator: UInt8(ascii: "\t"), maxSplits: 4, omittingEmptySubsequences: false)
-        guard fields.count == 5, fields[0].first == UInt8(ascii: "$"), let id = number(in: fields[0].dropFirst()),
-            let created = number(in: fields[1]), let attachedClients = number(in: fields[2]),
-            let windows = number(in: fields[3]), !fields[4].isEmpty
+        guard fields.count == 5, let id = TmuxFields.identifier(fields[0], marker: "$"),
+            let created = TmuxFields.number(in: fields[1]), let attachedClients = TmuxFields.number(in: fields[2]),
+            let windows = TmuxFields.number(in: fields[3]), !fields[4].isEmpty
         else { return nil }
         return TmuxSession(
-            id: "$\(id)", name: String(decoding: fields[4], as: UTF8.self), created: created,
+            id: id, name: String(decoding: fields[4], as: UTF8.self), created: created,
             attachedClients: attachedClients, windows: windows)
-    }
-
-    /// The number `digits` writes in decimal: 1 to 18 ASCII digits, which an `Int` always holds.
-    private static func number(in digits: ArraySlice<UInt8>) -> Int? {
-        guard (1...18).contains(digits.count) else { return nil }
-        var number = 0
-        for digit in digits {
-            guard (UInt8(ascii: "0")...UInt8(ascii: "9")).contains(digit) else { return nil }
-            number = number * 10 + Int(digit - UInt8(ascii: "0"))
-        }
-        return number
     }
 }

@@ -31,7 +31,10 @@ struct TmuxAutoAttachTests {
         #expect(connection.shell.input == "cd /srv\r tmux -u new-session -A -s 'work'\r")
         #expect(connection.commands == ["tmux -V"])
         #expect(!connection.shellOpenedWhileACommandRan)
-        #expect(tab.tmux == .attaching(try #require(TmuxSessionName("work")), try #require(TmuxVersion(name: "3.4"))))
+        #expect(
+            tab.tmux
+                == .attaching(TmuxAttach(try #require(TmuxSessionName("work"))), try #require(TmuxVersion(name: "3.4")))
+        )
         #expect(tab.terminal.notes.isEmpty)
         #expect(tab.plainShellNote == nil)
     }
@@ -87,6 +90,37 @@ struct TmuxAutoAttachTests {
         #expect(tab.plainShellNote == fallback.note)
         #expect(tab.terminal.notes == [fallback.note])
         #expect(tab.terminal.text.hasPrefix("Shello: \(fallback.note)\r\nWelcome"))
+    }
+
+    /// A server that allows one session a connection refuses a channel for a moment after the last
+    /// one closed: the check and the shell are each asked for again after a pause, and the session
+    /// is attached all the same.
+    @Test func channelRefusedForAMomentIsAskedForAgain() async throws {
+        test.server.onConnect { $0.refuseNextChannels(3) }
+        let tab = test.tabs.open(Self.host(session: "work"))
+        await waitUntil { test.server.lastConnection?.shellSizes.isEmpty == false }
+        let connection = try #require(test.server.lastConnection)
+        connection.shell.print("$ ")
+        await waitUntil { tab.state == .active }
+
+        #expect(tab.state == .active)
+        #expect(connection.shell.input == " tmux -u new-session -A -s 'work'\r")
+        #expect(test.sleep.durations.filter { $0 == .milliseconds(200) }.count == 3)
+    }
+
+    /// A channel refused time after time is refused: the connection fails as before.
+    @Test func channelRefusedEachTimeFailsTheConnection() async throws {
+        test.server.onConnect { $0.refuseNextChannels(10) }
+        let tab = test.tabs.open(Self.host(session: "work"))
+        await waitUntil { if case .disconnected = tab.state { true } else { false } }
+
+        #expect(
+            tab.state
+                == .disconnected(
+                    SSHError.channelRefused("Channel opening failure: channel 2 error (2) open failed").description))
+        // Three times for the check, which then cannot tell, three for the shell.
+        #expect(test.sleep.durations.filter { $0 == .milliseconds(200) }.count == 6)
+        await test.tabs.close(tab).value
     }
 
     /// Each connection checks tmux again: one after tmux was installed attaches the session.

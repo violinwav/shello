@@ -55,6 +55,7 @@ jobs:
               -skip-testing:ShelloUITests/JumpHostTests
               -skip-testing:ShelloUITests/RestoreTests
               -skip-testing:ShelloUITests/PortForwardTests
+              -skip-testing:ShelloUITests/TmuxBrowserTests
           - suite: ui-files
             tests: >-
               -only-testing:ShelloUITests/ExportImportTests
@@ -64,6 +65,7 @@ jobs:
               -only-testing:ShelloUITests/AppLockTests
               -only-testing:ShelloUITests/SSHKeyTests
               -only-testing:ShelloUITests/TerminalTests
+              -only-testing:ShelloUITests/TmuxBrowserTests
           - suite: ui-connect
             tests: >-
               -only-testing:ShelloUITests/ConnectionTests
@@ -136,12 +138,13 @@ jobs:
               DidShowContinuousPathIntroduction -bool true
           done
 
-      # tmux for the tmux integration tests (TmuxIntegrationTests) and for RestoreTests, which see
-      # restored tabs reattach their tmux session: the runner image has none. local-sshd.sh puts it on
-      # the PATH of the test server on port 2222 only. Homebrew cannot pin a formula's version, so the
+      # tmux for the tmux integration tests (TmuxIntegrationTests, TmuxBrowserIntegrationTests), for
+      # RestoreTests, which see restored tabs reattach their tmux session, and for TmuxBrowserTests:
+      # the runner image has none. local-sshd.sh puts it on the PATH of the test servers on ports 2222
+      # and 2227 only. Homebrew cannot pin a formula's version, so the
       # step prints the one it installed.
       - name: Install tmux
-        if: matrix.suite == 'checks' || matrix.suite == 'ui-connect'
+        if: matrix.suite == 'checks' || matrix.suite == 'ui-connect' || matrix.suite == 'ui-extra'
         env:
           HOMEBREW_NO_AUTO_UPDATE: 1
           HOMEBREW_NO_INSTALL_CLEANUP: 1
@@ -153,14 +156,15 @@ jobs:
       # macOS runners have no Docker, so they are this runner's own sshd (OpenSSH 10), unprivileged
       # on 127.0.0.1:2222, with post-quantum key exchange off on 2224, and with the NIST curves and
       # Diffie-Hellman groups only on 2226, which allows local forwards only, so that a remote forward
-      # is refused there (RemoteForwardTests). KeyExchangeTests check the key exchange on all three;
+      # is refused there (RemoteForwardTests), and with one session a connection on 2227
+      # (TmuxBrowserIntegrationTests). KeyExchangeTests check the key exchange on all three;
       # their OpenSSH 9 and 8.8 servers need Docker. The servers let the runner's user in with the
       # fixture key only: xcodebuild hands the user to the tests, whose password and
       # keyboard-interactive sign-ins then skip.
       - name: Start the test SSH servers
         if: >-
           matrix.suite == 'checks' || matrix.suite == 'ui-tests' || matrix.suite == 'ui-files'
-          || matrix.suite == 'ui-connect'
+          || matrix.suite == 'ui-connect' || matrix.suite == 'ui-extra'
         run: |
           TestServers/local-sshd.sh
           echo "TEST_RUNNER_SHELLO_TEST_SERVER_USER=$(id -un)" >> "$GITHUB_ENV"
