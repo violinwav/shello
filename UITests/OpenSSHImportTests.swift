@@ -148,8 +148,10 @@ extension XCUIApplication {
     @MainActor
     fileprivate func importSampleFiles(from sheet: XCUIElement) throws {
         sheet.buttons["Import"].tap()
+        // On a slow CI runner, the summary took more than 10 seconds to come (#51): the other waits
+        // for a screen after work in the UI tests allow 15 to 30.
         let done = navigationBars["Imported from OpenSSH"]
-        XCTAssertTrue(done.waitForExistence(timeout: 10))
+        XCTAssertTrue(done.waitForExistence(timeout: 30))
         let status = staticTexts["import-status"]
         XCTAssertTrue(status.waitForExistence(timeout: 10))
         XCTAssertEqual(status.label, "Added 2 hosts and trusted 2 host keys.")

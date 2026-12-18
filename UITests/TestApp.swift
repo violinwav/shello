@@ -273,23 +273,32 @@ extension XCUIApplication {
     /// `performAccessibilityAudit(for:_:)` for `batch`, or, if that does not finish in time, for
     /// each of its checks on its own. Even the batch without the text sizes did not, once, on a slow
     /// CI runner: "Audit failed to complete in time" after 26 seconds on the Host Key Changed sheet.
-    /// Running out of time is not a finding, and a single check does less.
+    /// Running out of time is not a finding, and a single check does less. A single check that runs
+    /// out of time too gets one more try: in a CI run, Dynamic Type alone did not finish on the
+    /// terminal with the extra keys row (#52).
     @MainActor
     private func auditInTime(
         _ batch: XCUIAccessibilityAuditType, ignoring isIgnored: @escaping (XCUIAccessibilityAuditIssue) -> Bool
     ) throws {
         do {
             try performAccessibilityAudit(for: batch, isIgnored)
-        } catch let error as NSError
-            where error.domain == "com.apple.xcode.xctest.accessibilityAudit" && error.code == -56
-        {
+        } catch let error as NSError where Self.ranOutOfTime(error) {
             let checks = Self.auditChecks.filter { batch.contains($0) }
-            guard checks.count > 1 else { throw error }
             for check in checks {
                 settleAfterAudit()
-                try performAccessibilityAudit(for: check, isIgnored)
+                do {
+                    try performAccessibilityAudit(for: check, isIgnored)
+                } catch let error as NSError where Self.ranOutOfTime(error) {
+                    settle(for: 3)
+                    try performAccessibilityAudit(for: check, isIgnored)
+                }
             }
         }
+    }
+
+    /// Whether the audit stopped with "Audit failed to complete in time".
+    private static func ranOutOfTime(_ error: NSError) -> Bool {
+        error.domain == "com.apple.xcode.xctest.accessibilityAudit" && error.code == -56
     }
 
     /// Waits for moving views to come to rest, which XCUITest does not wait for in the system's file
@@ -527,12 +536,11 @@ extension XCUIApplication {
         buttons["Add Host"].firstMatch.tap()
         // The switch comes first, before the keyboard has been up. In three CI runs, the tap on it
         // right after Return had put the keyboard away changed nothing, and the screen recordings
-        // show no reaction at all. A tap in the middle of the switch's row can land on its label;
-        // tap the switch itself.
+        // show no reaction at all. Even first, a single tap right after `reveal` had scrolled the
+        // sheet was lost in two more (#52): tap again while it stays off.
         let favorite = switches["Favorite"].firstMatch
         reveal(favorite)
-        favorite.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
-        XCTAssertEqual(favorite.value as? String, "1")
+        turnOn(favorite)
 
         enter("nas", into: textFields["Name"])
         enter("nas.lan", into: textFields["Address"])

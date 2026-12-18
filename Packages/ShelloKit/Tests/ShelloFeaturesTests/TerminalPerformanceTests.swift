@@ -258,13 +258,29 @@ nonisolated private struct LatencyBounds {
         #endif
     }
 
+    /// Whether the tests run in CI, whose workflow sets `TEST_RUNNER_SHELLO_CI`; xcodebuild hands it
+    /// on without the prefix.
+    private static let isCI = ProcessInfo.processInfo.environment["SHELLO_CI"] != nil
+
     /// Checks the latencies of keys, `sorted`, which took them `what`, such as "behind the output".
+    /// In CI a bound that fails is reported as an expected failure: it shows in the results, but the
+    /// run stays green. CI's shared runners were up to 33 times slower than a Mac, so the bounds
+    /// failed at random there without a code change (#41); a developer's Mac keeps them strict.
     func check(_ sorted: [Duration], _ what: String, file: StaticString = #filePath, line: UInt = #line) {
         guard let last = sorted.last else { return }
         let p95 = sorted[min(sorted.count - 1, sorted.count * 95 / 100)]
-        XCTAssertLessThan(p95, self.p95, "95 % of keys took up to \(p95) \(what)", file: file, line: line)
-        if let slowest {
-            XCTAssertLessThan(last, slowest, "A key took \(last) \(what)", file: file, line: line)
+        let assertBounds = {
+            XCTAssertLessThan(p95, self.p95, "95 % of keys took up to \(p95) \(what)", file: file, line: line)
+            if let slowest {
+                XCTAssertLessThan(last, slowest, "A key took \(last) \(what)", file: file, line: line)
+            }
+        }
+        if Self.isCI {
+            XCTExpectFailure("CI's runner speed varies: the bounds only report there (#41)", strict: false) {
+                assertBounds()
+            }
+        } else {
+            assertBounds()
         }
     }
 }

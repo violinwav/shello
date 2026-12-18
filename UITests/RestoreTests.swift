@@ -67,7 +67,9 @@ final class RestoreTests: XCTestCase {
 
         restore.tap()
         // The first tab, selected as before, connects at once and shows its tmux session as it was.
-        XCTAssertTrue(app.tab(first, connections: 1).waitForExistence(timeout: 30))
+        // On a slow CI runner the tap alone took 8 seconds and the tab was connected only after the
+        // 30 seconds this allowed before (#52): the app's state at the failure shows it connected.
+        XCTAssertTrue(app.tab(first, connections: 1).waitForExistence(timeout: 60))
         XCTAssertTrue(app.tab(first).isSelected)
         XCTAssertTrue(app.tab(second, connections: 0).exists)
         // tmux draws its window once the attach command, typed after the prompt, has run.
